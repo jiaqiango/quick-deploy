@@ -740,6 +740,27 @@ code, pre, .mono {
   display: block;
 }
 
+/* Database query workspace */
+.database-layout {
+  display: grid;
+  grid-template-columns: 310px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.database-layout > *, .database-workspace > * { min-width: 0; }
+.database-sql { min-height: 180px; tab-size: 2; }
+.database-table-list { display: flex; flex-direction: column; gap: 6px; max-height: 500px; overflow-y: auto; }
+.database-table-button { width: 100%; flex-shrink: 0; justify-content: flex-start; text-align: left; overflow-wrap: anywhere; white-space: normal; }
+.database-results { max-height: 600px; overflow: auto; border: 0; }
+.database-results th { position: sticky; top: 0; z-index: 1; }
+.database-results td { max-width: 480px; min-width: 100px; white-space: pre-wrap; overflow-wrap: anywhere; vertical-align: top; }
+
+@media (max-width: 900px) {
+  .database-layout { grid-template-columns: minmax(0, 1fr); }
+  .database-table-list { max-height: 220px; }
+}
+
 /* Tables */
 .table-wrap {
   width: 100%;

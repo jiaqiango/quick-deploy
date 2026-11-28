@@ -27,6 +27,17 @@
     const bannerEl = document.getElementById('pw-banner');
     document.getElementById('pipe-icon').innerHTML = ui.iconUpload();
 
+    // 节点位置展示：本地节点不显示 host:port
+    function nodeLocation(server) {
+      if (!server) return '未知节点';
+      return server.nodeType === 'LOCAL' ? '本机节点' : (server.host + ':' + (server.port || 22));
+    }
+
+    function nodeConfig(serverId) {
+      const servers = (state.project && state.project.remoteServers) || [];
+      return servers.find((s) => s.serverId === serverId) || null;
+    }
+
     // Set default lines preference
     const prefs = api.getPrefs();
     document.getElementById('bl-lines').value = String(prefs.logLines);
@@ -166,10 +177,10 @@
 
       // Adapt UI for STATIC vs Java
       document.getElementById('pipe-targets-readonly').value =
-        servers.map((s) => (s.serverId || 'node') + ' @ ' + s.host).join(' ; ') || '未配置节点';
+        servers.map((s) => (s.serverId || 'node') + ' @ ' + nodeLocation(s)).join(' ; ') || '未配置节点';
       document.getElementById('pipe-desc').textContent = isStatic
-        ? '上传静态包 ZIP -> 归档 dist.zip -> SFTP 分发 -> SSH 解压替换站点目录'
-        : '上传源码 ZIP -> 同步编译打包 -> SFTP 分发 -> SSH 优雅重启与存活校验';
+        ? '上传静态包 ZIP -> 归档 dist.zip -> 分发到目标节点 -> 解压替换站点目录'
+        : '上传源码 ZIP -> 同步编译打包 -> 分发到目标节点 -> 优雅重启与存活校验';
       document.getElementById('pipe-drop-hint').textContent = isStatic
         ? '直接上传前端打包产物 dist.zip（支持自动剥离外层单层目录），限制 500MB'
         : '请排除 .git / target / build / node_modules / .idea，限制 500MB';
@@ -203,11 +214,11 @@
       const prevDepSrv = serverSel.value;
       const prevRlSrv = rlServerSel.value;
 
-      serverSel.innerHTML = '<option value="">全部节点 (' + (p.remoteServers || []).length + ' 台)</option>';
+      serverSel.innerHTML = '<option value="">全部节点 (' + (p.remoteServers || []).length + ' 个)</option>';
       rlServerSel.innerHTML = '';
 
       (p.remoteServers || []).forEach((s) => {
-        const label = (s.serverId || 'default') + ' (' + s.host + ':' + (s.port || 22) + ')';
+        const label = (s.serverId || 'default') + ' (' + nodeLocation(s) + ')';
         const o1 = document.createElement('option');
         o1.value = s.serverId;
         o1.textContent = label;
@@ -427,7 +438,7 @@
         message:
           '项目: ' + state.projectId + '\n' +
           '目标构建号: ' + (buildId || '默认最新成功构建') + '\n' +
-          '目标节点: ' + (serverId || '全部配置节点') + '\n\n确认执行 SFTP 上传并远程部署？'
+          '目标节点: ' + (serverId || '全部配置节点') + '\n\n确认投放产物并在目标节点执行部署？'
       });
       if (!ok) return;
 
@@ -575,10 +586,10 @@
           '<div class="stack-md">' +
           '  <p class="secondary" style="margin:0;">将构建产物 <code class="tag-code">' + ui.escapeHtml(buildId) + '</code> 通过 SFTP 重新上传并 SSH 重启到选定服务器。</p>' +
           '  <div class="form-group">' +
-          '    <label class="form-label">目标服务器节点</label>' +
+          '    <label class="form-label">目标部署节点</label>' +
           '    <select class="select mono" id="rb-server-id">' +
-          '      <option value="">全部节点 (' + servers.length + ' 台)</option>' +
-          servers.map((s) => '<option value="' + ui.escapeHtml(s.serverId) + '">' + ui.escapeHtml(s.serverId) + ' (' + ui.escapeHtml(s.host) + ')</option>').join('') +
+          '      <option value="">全部节点 (' + servers.length + ' 个)</option>' +
+          servers.map((s) => '<option value="' + ui.escapeHtml(s.serverId) + '">' + ui.escapeHtml(s.serverId) + ' (' + ui.escapeHtml(nodeLocation(s)) + ')</option>').join('') +
           '    </select>' +
           '  </div>' +
           '</div>',
@@ -641,7 +652,7 @@
 
       const nodes = st.nodes || [];
       if (nodes.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">无远程节点数据</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">无部署节点数据</td></tr>';
         return;
       }
 
@@ -649,7 +660,7 @@
         '<tr>' +
         '  <td>' +
         '    <div><strong class="mono">' + ui.escapeHtml(n.serverId) + '</strong></div>' +
-        '    <div class="mono muted" style="font-size:12px;">' + ui.escapeHtml(n.host) + ':' + ui.escapeHtml(n.port) + '</div>' +
+        '    <div class="mono muted" style="font-size:12px;">' + ui.escapeHtml(nodeLocation(nodeConfig(n.serverId) || n)) + '</div>' +
         '  </td>' +
         '  <td>' + ui.statusBadge(n.status) + '</td>' +
         '  <td class="mono" style="font-size:12px;">' +

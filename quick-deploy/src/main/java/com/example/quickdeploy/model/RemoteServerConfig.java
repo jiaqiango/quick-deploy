@@ -1,5 +1,6 @@
 package com.example.quickdeploy.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.validation.constraints.NotBlank;
 
 public class RemoteServerConfig {
@@ -9,12 +10,21 @@ public class RemoteServerConfig {
      */
     private String serverId = "default";
 
-    @NotBlank(message = "SSH host cannot be blank")
+    /**
+     * 节点类型：SSH（远程服务器，默认）或 LOCAL（Quick-Deploy 所在本机，无需 SSH 凭据）
+     */
+    private DeployNodeType nodeType = DeployNodeType.SSH;
+
+    /**
+     * SSH 主机（nodeType = SSH 时必填；LOCAL 节点由服务端归一化为 localhost）
+     */
     private String host;
 
     private int port = 22;
 
-    @NotBlank(message = "SSH username cannot be blank")
+    /**
+     * SSH 用户名（nodeType = SSH 时必填；LOCAL 节点由服务端归一化为当前运行账号）
+     */
     private String username = "root";
 
     private SshAuthType authType = SshAuthType.PASSWORD;
@@ -35,7 +45,7 @@ public class RemoteServerConfig {
     private String privateKeyPassphrase;
 
     /**
-     * 远程服务器上的部署根目录（例如 /opt/apps/order-service）
+     * 目标节点上的部署根目录（例如 /opt/apps/order-service；LOCAL 节点须为本机绝对路径）
      */
     @NotBlank(message = "remoteDeployDir cannot be blank")
     private String remoteDeployDir;
@@ -62,6 +72,19 @@ public class RemoteServerConfig {
 
     public void setServerId(String serverId) {
         this.serverId = serverId;
+    }
+
+    public DeployNodeType getNodeType() {
+        return nodeType == null ? DeployNodeType.SSH : nodeType;
+    }
+
+    public void setNodeType(DeployNodeType nodeType) {
+        this.nodeType = nodeType;
+    }
+
+    @JsonIgnore
+    public boolean isLocal() {
+        return getNodeType() == DeployNodeType.LOCAL;
     }
 
     public String getHost() {

@@ -28,7 +28,7 @@
           <span id="pe-crumb">新建项目</span>
         </div>
         <h1 class="page-title" id="pe-title">新建部署项目</h1>
-        <p class="page-subtitle">配置项目编译方式、JVM 运行参数及一台或多台 SSH / SFTP 远程目标服务器。</p>
+        <p class="page-subtitle">配置项目编译方式、JVM 运行参数及一个或多个部署目标节点（SSH / SFTP 远程服务器或本机节点）。</p>
       </div>
       <div class="page-actions">
         <select class="select" id="pe-existing-select" style="width:auto;min-width:210px;" aria-label="选择已有项目进行编辑">
@@ -148,7 +148,7 @@
       <!-- 4. 远程服务器节点 -->
       <section class="card">
         <div class="card-header">
-          <h2 class="card-title">4. 远程目标 SSH / SFTP 服务器节点 (<span id="server-count-label">1</span>)</h2>
+          <h2 class="card-title">4. 部署目标节点 — 远程 SSH / 本地节点 (<span id="server-count-label">1</span>)</h2>
           <button type="button" class="btn btn-sm btn-outline-primary" id="btn-add-server">+ 添加节点</button>
         </div>
         <div class="card-body stack-md" id="servers-list"></div>

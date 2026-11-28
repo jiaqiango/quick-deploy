@@ -83,7 +83,7 @@ class DeployServiceTest {
 
         try (MockedStatic<SshRemoteClient> sshMock = Mockito.mockStatic(SshRemoteClient.class)) {
             sshMock.when(() -> SshRemoteClient.normalizeRemotePath(anyString())).thenCallRealMethod();
-            sshMock.when(() -> SshRemoteClient.openSession(eq(server), anyInt())).thenReturn(mockSession);
+            sshMock.when(() -> SshRemoteClient.openSession(Mockito.any(RemoteServerConfig.class), anyInt())).thenReturn(mockSession);
             sshMock.when(() -> SshRemoteClient.uploadFileViaSftp(
                     eq(mockSession), Mockito.any(Path.class), anyString(), anyString(), anyInt()))
                     .thenAnswer(inv -> {
@@ -147,7 +147,7 @@ class DeployServiceTest {
 
         try (MockedStatic<SshRemoteClient> sshMock = Mockito.mockStatic(SshRemoteClient.class)) {
             sshMock.when(() -> SshRemoteClient.normalizeRemotePath(anyString())).thenCallRealMethod();
-            sshMock.when(() -> SshRemoteClient.openSession(eq(server), anyInt())).thenReturn(mockSession);
+            sshMock.when(() -> SshRemoteClient.openSession(Mockito.any(RemoteServerConfig.class), anyInt())).thenReturn(mockSession);
             sshMock.when(() -> SshRemoteClient.uploadFileViaSftp(
                     eq(mockSession), Mockito.any(Path.class), anyString(), anyString(), anyInt()))
                     .thenAnswer(inv -> {
@@ -201,7 +201,7 @@ class DeployServiceTest {
 
         try (MockedStatic<SshRemoteClient> sshMock = Mockito.mockStatic(SshRemoteClient.class)) {
             sshMock.when(() -> SshRemoteClient.normalizeRemotePath(anyString())).thenCallRealMethod();
-            sshMock.when(() -> SshRemoteClient.openSession(eq(server), anyInt())).thenReturn(mockSession);
+            sshMock.when(() -> SshRemoteClient.openSession(Mockito.any(RemoteServerConfig.class), anyInt())).thenReturn(mockSession);
             sshMock.when(() -> SshRemoteClient.uploadFileViaSftp(
                     eq(mockSession), Mockito.any(Path.class), anyString(), anyString(), anyInt()))
                     .thenAnswer(inv -> null);
@@ -245,7 +245,7 @@ class DeployServiceTest {
 
         // 1. 进程未启动且 pidfile 不存在时，status 脚本不得自匹配 bash -lc
         String initialStatusScript = DeployService.buildStatusScript(
-                buildFile.toString(), pidFile.toString(), baseDir.toString());
+                buildFile.toString(), pidFile.toString(), baseDir.toString(), false);
         String initialStatusOut = runBashLogin(initialStatusScript, 5);
         assertTrue(initialStatusOut.startsWith("STOPPED||b20261118_001|"), "Unexpected status: " + initialStatusOut);
 
@@ -306,7 +306,7 @@ class DeployServiceTest {
 
             // 4. 验证 stop 脚本可清理释放进程并删除 app.pid
             String stopScript = DeployService.buildStopScript(
-                    pidFile.toString(), baseDir.toString() + "/releases/", 5L);
+                    pidFile.toString(), baseDir.toString() + "/releases/", 5L, false);
             runBashLogin(stopScript, 10);
 
             // 等待进程完全退出
@@ -319,6 +319,61 @@ class DeployServiceTest {
         } finally {
             ProcessHandle.of(pid).ifPresent(ProcessHandle::destroyForcibly);
         }
+    }
+
+    @Test
+    void localNodeStatusRecognizesTheParentProcessAsTheApplication() throws Exception {
+        Assumptions.assumeFalse(CommandUtils.isWindows());
+        Assumptions.assumeTrue(Files.isExecutable(Path.of("/bin/bash")));
+
+        Path baseDir = tempDir.resolve("self-root");
+        Files.createDirectories(baseDir.resolve("run"));
+        Files.createDirectories(baseDir.resolve("releases/b1"));
+        Path pidFile = baseDir.resolve("run/app.pid");
+        Path buildFile = baseDir.resolve("run/current.build");
+        Files.writeString(buildFile, "b1", StandardCharsets.UTF_8);
+
+        String localStatus = DeployService.buildStatusScript(
+                buildFile.toString(), pidFile.toString(), baseDir.toString(), true);
+        String sshStatus = DeployService.buildStatusScript(
+                buildFile.toString(), pidFile.toString(), baseDir.toString(), false);
+
+        // 外层 bash 扮演被监控的应用：它写入自己的 PID，同时又是状态脚本的父进程（本机自更新场景）
+        String localOut = runStatusAsChild(pidFile, localStatus);
+        String parentPid = Files.readString(pidFile, StandardCharsets.UTF_8).trim();
+        assertTrue(localOut.startsWith("RUNNING|" + parentPid + "|b1|"),
+                "本机节点应认出父进程就是应用本身: " + localOut);
+
+        String sshOut = runStatusAsChild(pidFile, sshStatus);
+        assertTrue(sshOut.startsWith("STOPPED||b1|"), "远程节点仍应排除父进程: " + sshOut);
+
+        // 停机脚本与兜底扫描同样只在远程语义下排除父进程
+        String localStop = DeployService.buildStopScript(pidFile.toString(), baseDir + "/releases/", 3L, true);
+        String sshStop = DeployService.buildStopScript(pidFile.toString(), baseDir + "/releases/", 3L, false);
+        assertFalse(localStop.contains("$PPID"), localStop);
+        assertTrue(sshStop.contains("$PPID"));
+        assertFalse(DeployService.buildProcessLookupPipeline(baseDir + "/releases/", true).contains("parent"));
+        assertTrue(DeployService.buildProcessLookupPipeline(baseDir + "/releases/", false).contains("$1 != parent"));
+    }
+
+    /**
+     * 让状态脚本作为子进程运行，父进程把自己的 PID 写进 app.pid，模拟本机节点监控 Quick-Deploy 自身。
+     * 末尾的 exit 0 不能省：bash -c 对最后一条外部命令会做 exec 优化直接顶替自身，
+     * 那样父子进程会合并成同一个 PID，就构造不出「应用是脚本父进程」的拓扑。
+     */
+    private String runStatusAsChild(Path pidFile, String statusScript) throws Exception {
+        String command = "echo $$ > '" + pidFile + "'; bash -lc '"
+                + DeployService.escapeSingleQuoted(statusScript) + "'; exit 0";
+        ProcessBuilder pb = new ProcessBuilder("/bin/bash", "-c", command);
+        pb.redirectErrorStream(true);
+        Process process = pb.start();
+        if (!process.waitFor(10, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            throw new AssertionError("Status script timed out: " + command);
+        }
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+        assertEquals(0, process.exitValue(), "Bash exited non-zero: " + output);
+        return output;
     }
 
     private WorkspaceRepository createRepository() {

@@ -107,14 +107,14 @@ public class DeployController {
         return ApiResponse.ok(buildService.tailBuildLogs(projectId, buildId, lines));
     }
 
-    // ==================== 4. SFTP 远程上传与 SSH 启停管控 ====================
+    // ==================== 4. 产物投放与目标节点启停管控（SSH 远程 / 本机） ====================
 
     @PostMapping("/{projectId}/deploy")
     public ApiResponse<RuntimeStatusInfo> deploy(
             @PathVariable String projectId,
             @RequestBody(required = false) DeployRequest request) {
         RuntimeStatusInfo status = deployService.deploy(projectId, request);
-        return ApiResponse.ok("Artifact uploaded via SFTP and started via SSH", status);
+        return ApiResponse.ok("Artifact delivered to target node and application started", status);
     }
 
     @PostMapping("/{projectId}/stop")
@@ -122,7 +122,7 @@ public class DeployController {
             @PathVariable String projectId,
             @RequestParam(value = "serverId", required = false) String serverId) {
         RuntimeStatusInfo status = deployService.stop(projectId, serverId);
-        return ApiResponse.ok("Remote application stopped via SSH", status);
+        return ApiResponse.ok("Application stopped on target node", status);
     }
 
     @PostMapping("/{projectId}/restart")
@@ -130,7 +130,7 @@ public class DeployController {
             @PathVariable String projectId,
             @RequestParam(value = "serverId", required = false) String serverId) {
         RuntimeStatusInfo status = deployService.restart(projectId, serverId);
-        return ApiResponse.ok("Remote application restarted via SSH", status);
+        return ApiResponse.ok("Application restarted on target node", status);
     }
 
     @GetMapping("/{projectId}/status")

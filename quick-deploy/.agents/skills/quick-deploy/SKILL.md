@@ -82,10 +82,11 @@ curl -k -X POST "https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api
 > [!IMPORTANT]
 > **关键配置要点**：
 > - **`policy-center-parent` 多模块构建机制**：配置 `"subModulePath": "policy-admin"`（或 `policy-gateway`、`policy-query`、`policy-ingest`）后，编译机执行 Maven 时会自动追加 `-pl policy-admin -am` 连同依赖模块一并编译，并自动从 `policy-admin/target/` 下提取可执行 Spring Boot Fat JAR。
-> - **SSH 认证方式 (`authType`)**：支持 `"PASSWORD"`（填 `password`）或 `"PRIVATE_KEY"`（填编译机上的私钥路径 `privateKeyPath` 与可选 `privateKeyPassphrase`）。
-> - **远程重启策略**：
->   - `customRestartCommand` **留空（默认托管模式）**：服务端自动通过 SSH 管理 `{remoteDeployDir}/run/app.pid`，先 `kill -15` 优雅停机（超时后 `kill -9`），再执行 `nohup java [jvmOpts] -jar ... >> app.log 2>&1 &`，并等待 `startupVerifySeconds` 校验进程存活。
->   - `customRestartCommand` **非空（自定义脚本模式）**：SFTP 上传后自动更新 `{remoteDeployDir}/{jarName}` 软链接，并注入环境变量 `DEPLOY_DIR`、`BUILD_ID`、`JAR_PATH` 执行自定义重启命令。
+> - **部署位置 (`nodeType`)**：默认 `"SSH"`（远程服务器）；设为 `"LOCAL"` 则部署到 Quick-Deploy 服务所在本机，产物直接复制、脚本由本机 bash 执行，**无需 host / username / password / privateKeyPath**，`remoteDeployDir` 填本机绝对路径（不能是 `/`、`/etc`、`/usr` 等系统目录）。两种节点可在同一项目里混用。
+> - **SSH 认证方式 (`authType`)**：`nodeType = "SSH"` 时支持 `"PASSWORD"`（填 `password`）或 `"PRIVATE_KEY"`（填编译机上的私钥路径 `privateKeyPath` 与可选 `privateKeyPassphrase`）。
+> - **重启策略**：
+>   - `customRestartCommand` **留空（默认托管模式）**：服务端自动管理 `{remoteDeployDir}/run/app.pid`，先 `kill -15` 优雅停机（超时后 `kill -9`），再执行 `nohup java [jvmOpts] -jar ... >> app.log 2>&1 &`，并等待 `startupVerifySeconds` 校验进程存活。
+>   - `customRestartCommand` **非空（自定义脚本模式）**：产物投放后自动更新 `{remoteDeployDir}/{jarName}` 软链接，并注入环境变量 `DEPLOY_DIR`、`BUILD_ID`、`JAR_PATH` 执行自定义重启命令。
 
 ---
 

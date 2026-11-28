@@ -13,9 +13,11 @@ import com.example.quickdeploy.model.RuntimeStatusInfo;
 import com.example.quickdeploy.model.dto.DeployRequest;
 import com.example.quickdeploy.repository.WorkspaceRepository;
 import com.example.quickdeploy.util.CommandUtils;
+import com.example.quickdeploy.util.LocalNodeClient;
+import com.example.quickdeploy.util.NodeClient;
+import com.example.quickdeploy.util.SshNodeClient;
 import com.example.quickdeploy.util.SshRemoteClient;
 import com.example.quickdeploy.util.SshRemoteClient.SshExecResult;
-import com.jcraft.jsch.Session;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -46,7 +48,19 @@ public class DeployService {
     }
 
     /**
-     * 通过 SFTP 上传编译产物至远程目标服务器，并通过 SSH 远程执行部署/优雅重启
+     * 打开目标节点执行通道：LOCAL 走本机 bash + 文件复制，其余走 SSH/SFTP
+     */
+    private NodeClient openNode(RemoteServerConfig server) {
+        if (server.isLocal()) {
+            return new LocalNodeClient();
+        }
+        return new SshNodeClient(
+                SshRemoteClient.openSession(server, properties.getSshConnectTimeoutMs()),
+                server, properties.getSshConnectTimeoutMs());
+    }
+
+    /**
+     * 将编译产物投放到目标节点（远程 SFTP 或本机复制），并执行部署/优雅重启
      */
     public synchronized RuntimeStatusInfo deploy(String projectId, DeployRequest request) {
         ProjectConfig project = workspaceRepository.getProjectOrThrow(projectId);
@@ -121,13 +135,9 @@ public class DeployService {
         String remoteBuildFile = metaDir + "/current.build";
         String remoteLogFile = metaDir + "/deploy.log";
 
-        Session session = null;
-        try {
-            session = SshRemoteClient.openSession(server, properties.getSshConnectTimeoutMs());
-
-            // 1. SFTP 上传归档的 dist.zip 到远程 {remoteDeployDir}/.quickdeploy/releases/{buildId}/dist.zip
-            SshRemoteClient.uploadFileViaSftp(
-                    session, localZipArtifact, remoteReleaseDir, "dist.zip", properties.getSshConnectTimeoutMs());
+        try (NodeClient node = openNode(server)) {
+            // 1. 投放归档的 dist.zip 到 {remoteDeployDir}/.quickdeploy/releases/{buildId}/dist.zip
+            node.upload(localZipArtifact, remoteReleaseDir, "dist.zip");
 
             // 2. SSH 解压到临时目录并原子更新至 {remoteDeployDir}（自动兼容 unzip / python3 / python / jar 解压）
             String extractAndReplaceScript = String.format(
@@ -164,41 +174,37 @@ public class DeployService {
                     buildId, baseDir, remoteLogFile
             );
 
-            log.info("Extracting STATIC archive via SSH on [{}@{}], buildId=[{}], targetDir=[{}]",
-                    server.getUsername(), server.getHost(), buildId, baseDir);
-            SshExecResult extractRes = SshRemoteClient.execCommand(
-                    session, wrapBashLogin(extractAndReplaceScript), properties.getSshCommandTimeoutSeconds());
+            log.info("Extracting STATIC archive on [{}], buildId=[{}], targetDir=[{}]",
+                    node.describe(), buildId, baseDir);
+            SshExecResult extractRes = node.exec(
+                    wrapBashLogin(extractAndReplaceScript), properties.getSshCommandTimeoutSeconds());
 
             if (extractRes.exitCode() != 0) {
                 throw new BusinessException(500, String.format(
-                        "Failed to extract STATIC zip on server [%s (%s)]:\n%s",
-                        server.getServerId(), server.getHost(), extractRes.combinedOutput()));
+                        "Failed to extract STATIC zip on node [%s (%s)]:\n%s",
+                        server.getServerId(), node.describe(), extractRes.combinedOutput()));
             }
 
-            // 3. 若配置了自定义重启/重载命令（如 nginx -s reload），通过 SSH 执行
+            // 3. 若配置了自定义重启/重载命令（如 nginx -s reload），在目标节点执行
             if (StringUtils.hasText(server.getCustomRestartCommand())) {
-                log.info("Executing custom SSH post-deploy command for STATIC project on [{}@{}]: {}",
-                        server.getUsername(), server.getHost(), server.getCustomRestartCommand());
+                log.info("Executing custom post-deploy command for STATIC project on [{}]: {}",
+                        node.describe(), server.getCustomRestartCommand());
                 String customCmd = String.format(
                         "source /etc/profile >/dev/null 2>&1 || true; " +
                         "source ~/.bash_profile >/dev/null 2>&1 || true; " +
                         "export DEPLOY_DIR='%s' BUILD_ID='%s'; " +
                         "cd '%s' && %s >> '%s' 2>&1",
                         baseDir, buildId, baseDir, server.getCustomRestartCommand(), remoteLogFile);
-                SshExecResult reloadRes = SshRemoteClient.execCommand(
-                        session, wrapBashLogin(customCmd), properties.getSshCommandTimeoutSeconds());
+                SshExecResult reloadRes = node.exec(
+                        wrapBashLogin(customCmd), properties.getSshCommandTimeoutSeconds());
                 if (reloadRes.exitCode() != 0) {
                     throw new BusinessException(500, String.format(
-                            "Custom reload command failed on server [%s] (exitCode=%d): %s",
-                            server.getHost(), reloadRes.exitCode(), reloadRes.combinedOutput()));
+                            "Custom reload command failed on node [%s] (exitCode=%d): %s",
+                            node.describe(), reloadRes.exitCode(), reloadRes.combinedOutput()));
                 }
             }
 
-            return querySingleServerStatus(session, project, server);
-        } finally {
-            if (session != null && session.isConnected()) {
-                session.disconnect();
-            }
+            return querySingleServerStatus(node, project, server);
         }
     }
 
@@ -222,28 +228,24 @@ public class DeployService {
         String remoteLogDir = baseDir + "/logs";
         String remoteLogFile = remoteLogDir + "/app.log";
 
-        Session session = null;
-        try {
-            session = SshRemoteClient.openSession(server, properties.getSshConnectTimeoutMs());
+        try (NodeClient node = openNode(server)) {
+            // 1. 投放编译产物到 {remoteDeployDir}/releases/{buildId}/{artifactFileName}
+            node.upload(localArtifact, remoteReleaseDir, artifactFileName);
 
-            // 1. 通过 SFTP 上传编译产物到远程 {remoteDeployDir}/releases/{buildId}/{artifactFileName}
-            SshRemoteClient.uploadFileViaSftp(
-                    session, localArtifact, remoteReleaseDir, artifactFileName, properties.getSshConnectTimeoutMs());
-
-            // 2. 初始化远程 run / logs 目录，并更新顶层软链接 {remoteDeployDir}/{artifactFileName}
+            // 2. 初始化 run / logs 目录，并更新顶层软链接 {remoteDeployDir}/{artifactFileName}
             String prepScript = "mkdir -p '" + escapeSingleQuoted(remoteRunDir) + "' '" + escapeSingleQuoted(remoteLogDir)
                     + "' && ln -sf '" + escapeSingleQuoted(remoteJarPath) + "' '" + escapeSingleQuoted(remoteCurrentLink) + "'";
-            SshExecResult prepRes = SshRemoteClient.execCommand(session, prepScript, properties.getSshCommandTimeoutSeconds());
+            SshExecResult prepRes = node.exec(prepScript, properties.getSshCommandTimeoutSeconds());
             if (prepRes.exitCode() != 0) {
                 throw new BusinessException(500, String.format(
-                        "Failed to prepare remote release directory on server [%s (%s)]: %s",
-                        server.getServerId(), server.getHost(), prepRes.combinedOutput()));
+                        "Failed to prepare release directory on node [%s (%s)]: %s",
+                        server.getServerId(), node.describe(), prepRes.combinedOutput()));
             }
 
-            // 3. 执行远程重启（支持自定义重启脚本或内置优雅停机 + nohup 启动）
+            // 3. 执行重启（支持自定义重启脚本或内置优雅停机 + nohup 启动）
             if (StringUtils.hasText(server.getCustomRestartCommand())) {
-                log.info("Executing custom SSH restart command on [{}@{}]: {}",
-                        server.getUsername(), server.getHost(), server.getCustomRestartCommand());
+                log.info("Executing custom restart command on [{}]: {}",
+                        node.describe(), server.getCustomRestartCommand());
                 String customCmd = String.format(
                         "source /etc/profile >/dev/null 2>&1 || true; " +
                         "source ~/.bash_profile >/dev/null 2>&1 || true; " +
@@ -254,18 +256,18 @@ public class DeployService {
                         escapeSingleQuoted(remoteJarPath),
                         escapeSingleQuoted(baseDir),
                         server.getCustomRestartCommand());
-                SshExecResult res = SshRemoteClient.execCommand(
-                        session, wrapBashLogin(customCmd), properties.getSshCommandTimeoutSeconds());
+                SshExecResult res = node.exec(
+                        wrapBashLogin(customCmd), properties.getSshCommandTimeoutSeconds());
                 if (res.exitCode() != 0) {
                     throw new BusinessException(500, String.format(
-                            "Custom restart command failed on server [%s] (exitCode=%d): %s",
-                            server.getHost(), res.exitCode(), res.combinedOutput()));
+                            "Custom restart command failed on node [%s] (exitCode=%d): %s",
+                            node.describe(), res.exitCode(), res.combinedOutput()));
                 }
             } else {
-                // 3.1 优雅停止远程旧进程（优先自定义停机命令，否则按 app.pid 与 releases 目录匹配停止所有旧版本实例）
-                stopServerProcess(session, project, server, baseDir, remotePidFile);
+                // 3.1 优雅停止旧进程（优先自定义停机命令，否则按 app.pid 与 releases 目录匹配停止所有旧版本实例）
+                stopServerProcess(node, project, server, baseDir, remotePidFile);
 
-                // 3.2 通过 SSH 后台启动新进程并记录真实 JVM PID，同时关闭继承 FD 确保 SSH 通道正常返回 EOF
+                // 3.2 后台启动新进程并记录真实 JVM PID，同时关闭继承 FD 确保执行通道正常返回 EOF
                 String startScript = buildStartScript(
                         remoteReleaseDir,
                         remoteLogFile,
@@ -278,39 +280,33 @@ public class DeployService {
                         properties.getStartupVerifySeconds()
                 );
 
-                log.info("Starting remote Java process via SSH on [{}@{}], buildId=[{}]",
-                        server.getUsername(), server.getHost(), buildId);
-                SshExecResult startRes = SshRemoteClient.execCommand(
-                        session, wrapBashLogin(startScript), properties.getSshCommandTimeoutSeconds());
+                log.info("Starting Java process on [{}], buildId=[{}]", node.describe(), buildId);
+                SshExecResult startRes = node.exec(
+                        wrapBashLogin(startScript), properties.getSshCommandTimeoutSeconds());
 
                 if (startRes.exitCode() != 0) {
                     throw new BusinessException(500, String.format(
-                            "Remote application failed to start on server [%s (%s)]:\n%s",
-                            server.getServerId(), server.getHost(), startRes.combinedOutput()));
+                            "Application failed to start on node [%s (%s)]:\n%s",
+                            server.getServerId(), node.describe(), startRes.combinedOutput()));
                 }
             }
 
-            // 3.3 仅在进程确认启动成功后更新远程 current.build
+            // 3.3 仅在进程确认启动成功后更新 current.build
             String markBuildScript = "echo '" + escapeSingleQuoted(buildId) + "' > '" + escapeSingleQuoted(remoteBuildFile) + "'";
-            SshExecResult markRes = SshRemoteClient.execCommand(
-                    session, markBuildScript, properties.getSshCommandTimeoutSeconds());
+            SshExecResult markRes = node.exec(markBuildScript, properties.getSshCommandTimeoutSeconds());
             if (markRes.exitCode() != 0) {
                 throw new BusinessException(500, String.format(
-                        "Failed to update remote current.build on server [%s (%s)]: %s",
-                        server.getServerId(), server.getHost(), markRes.combinedOutput()));
+                        "Failed to update current.build on node [%s (%s)]: %s",
+                        server.getServerId(), node.describe(), markRes.combinedOutput()));
             }
 
-            // 4. 查询最新远程运行状态并返回
-            return querySingleServerStatus(session, project, server);
-        } finally {
-            if (session != null && session.isConnected()) {
-                session.disconnect();
-            }
+            // 4. 查询最新运行状态并返回
+            return querySingleServerStatus(node, project, server);
         }
     }
 
     /**
-     * 远程停止项目进程（支持全部节点或指定 serverId）
+     * 停止目标节点上的项目进程（支持全部节点或指定 serverId）
      */
     public synchronized RuntimeStatusInfo stop(String projectId, String serverId) {
         ProjectConfig project = workspaceRepository.getProjectOrThrow(projectId);
@@ -320,15 +316,9 @@ public class DeployService {
         for (RemoteServerConfig server : targetServers) {
             String baseDir = SshRemoteClient.normalizeRemotePath(server.getRemoteDeployDir());
             String remotePidFile = baseDir + "/run/app.pid";
-            Session session = null;
-            try {
-                session = SshRemoteClient.openSession(server, properties.getSshConnectTimeoutMs());
-                stopServerProcess(session, project, server, baseDir, remotePidFile);
-                nodeStatuses.add(querySingleServerStatus(session, project, server));
-            } finally {
-                if (session != null && session.isConnected()) {
-                    session.disconnect();
-                }
+            try (NodeClient node = openNode(server)) {
+                stopServerProcess(node, project, server, baseDir, remotePidFile);
+                nodeStatuses.add(querySingleServerStatus(node, project, server));
             }
         }
         return buildOverallStatus(projectId, project.getCurrentDeployedBuildId(), nodeStatuses);
@@ -349,17 +339,15 @@ public class DeployService {
     }
 
     /**
-     * 通过 SSH 查询所有远程节点的实时进程状态
+     * 查询所有目标节点（远程 SSH 或本机）的实时进程状态
      */
     public RuntimeStatusInfo getStatus(String projectId) {
         ProjectConfig project = workspaceRepository.getProjectOrThrow(projectId);
         List<NodeRuntimeStatus> nodeStatuses = new ArrayList<>();
 
         for (RemoteServerConfig server : project.getRemoteServers()) {
-            Session session = null;
-            try {
-                session = SshRemoteClient.openSession(server, properties.getSshConnectTimeoutMs());
-                nodeStatuses.add(querySingleServerStatus(session, project, server));
+            try (NodeClient node = openNode(server)) {
+                nodeStatuses.add(querySingleServerStatus(node, project, server));
             } catch (Exception e) {
                 String defaultLogPath = project.getBuildTool() == BuildTool.STATIC
                         ? server.getRemoteDeployDir() + "/.quickdeploy/deploy.log"
@@ -375,20 +363,16 @@ public class DeployService {
                         defaultLogPath,
                         null,
                         null,
-                        "SSH check failed: " + e.getMessage(),
+                        "Node check failed: " + e.getMessage(),
                         LocalDateTime.now()
                 ));
-            } finally {
-                if (session != null && session.isConnected()) {
-                    session.disconnect();
-                }
             }
         }
         return buildOverallStatus(projectId, project.getCurrentDeployedBuildId(), nodeStatuses);
     }
 
     /**
-     * 通过 SSH 实时读取远程服务器上的运行日志末尾 N 行
+     * 实时读取目标节点上的运行日志末尾 N 行
      */
     public List<String> tailRuntimeLogs(String projectId, String serverId, int lines) {
         ProjectConfig project = workspaceRepository.getProjectOrThrow(projectId);
@@ -401,39 +385,32 @@ public class DeployService {
                 : baseDir + "/logs/app.log";
         int safeLines = Math.max(1, Math.min(lines, 5000));
 
-        Session session = null;
-        try {
-            session = SshRemoteClient.openSession(targetServer, properties.getSshConnectTimeoutMs());
+        try (NodeClient node = openNode(targetServer)) {
             String cmd = String.format("if [ -f '%s' ]; then tail -n %d '%s'; else echo 'Log file not found: %s'; fi",
                     remoteLogFile, safeLines, remoteLogFile, remoteLogFile);
-            SshExecResult result = SshRemoteClient.execCommand(session, cmd, properties.getSshCommandTimeoutSeconds());
+            SshExecResult result = node.exec(cmd, properties.getSshCommandTimeoutSeconds());
             if (!StringUtils.hasText(result.stdout())) {
                 return Collections.emptyList();
             }
             return Arrays.asList(result.stdout().split("\\r?\\n"));
-        } finally {
-            if (session != null && session.isConnected()) {
-                session.disconnect();
-            }
         }
     }
 
-    private void stopRemoteProcessViaSsh(Session session,
-                                         RemoteServerConfig server,
-                                         String remotePidFile,
-                                         String fallbackMatchPattern) {
+    private void stopRemoteProcess(NodeClient node,
+                                   RemoteServerConfig server,
+                                   String remotePidFile,
+                                   String fallbackMatchPattern) {
         long stopTimeout = Math.max(1, properties.getStopTimeoutSeconds());
-        String stopScript = buildStopScript(remotePidFile, fallbackMatchPattern, stopTimeout);
-        log.info("Stopping existing remote process via SSH on [{}@{}]", server.getUsername(), server.getHost());
-        SshExecResult stopRes = SshRemoteClient.execCommand(
-                session, wrapBashLogin(stopScript), properties.getSshCommandTimeoutSeconds());
+        String stopScript = buildStopScript(remotePidFile, fallbackMatchPattern, stopTimeout, server.isLocal());
+        log.info("Stopping existing process on [{}]", node.describe());
+        SshExecResult stopRes = node.exec(wrapBashLogin(stopScript), properties.getSshCommandTimeoutSeconds());
         if (stopRes.exitCode() != 0) {
             log.warn("Stop process script exited with code {} on [{}]: {}",
-                    stopRes.exitCode(), server.getHost(), stopRes.combinedOutput());
+                    stopRes.exitCode(), node.describe(), stopRes.combinedOutput());
         }
     }
 
-    private NodeRuntimeStatus querySingleServerStatus(Session session,
+    private NodeRuntimeStatus querySingleServerStatus(NodeClient node,
                                                       ProjectConfig project,
                                                       RemoteServerConfig server) {
         String baseDir = SshRemoteClient.normalizeRemotePath(server.getRemoteDeployDir());
@@ -452,8 +429,8 @@ public class DeployService {
                     "fi",
                     remoteBuildFile, baseDir, baseDir
             );
-            SshExecResult res = SshRemoteClient.execCommand(
-                    session, wrapBashLogin(staticStatusScript), properties.getSshCommandTimeoutSeconds());
+            SshExecResult res = node.exec(
+                    wrapBashLogin(staticStatusScript), properties.getSshCommandTimeoutSeconds());
             String line = res.stdout() != null ? res.stdout().trim() : "";
             String[] parts = line.split("\\|", 3);
             String nodeBuildId = parts.length > 1 && StringUtils.hasText(parts[1])
@@ -482,10 +459,10 @@ public class DeployService {
         String remoteBuildFile = baseDir + "/run/current.build";
         String remoteLogFile = baseDir + "/logs/app.log";
 
-        String statusScript = buildStatusScript(remoteBuildFile, remotePidFile, baseDir);
+        String statusScript = buildStatusScript(remoteBuildFile, remotePidFile, baseDir, server.isLocal());
 
-        SshExecResult res = SshRemoteClient.execCommand(
-                session, wrapBashLogin(statusScript), properties.getSshCommandTimeoutSeconds());
+        SshExecResult res = node.exec(
+                wrapBashLogin(statusScript), properties.getSshCommandTimeoutSeconds());
         String line = res.stdout() != null ? res.stdout().trim() : "";
 
         if (line.startsWith("RUNNING|")) {
@@ -513,7 +490,7 @@ public class DeployService {
                     remoteLogFile,
                     uptime,
                     cmdLine,
-                    "Process is running on remote server",
+                    "Process is running on target node",
                     LocalDateTime.now()
             );
         }
@@ -539,22 +516,21 @@ public class DeployService {
         );
     }
 
-    private void stopServerProcess(Session session,
+    private void stopServerProcess(NodeClient node,
                                    ProjectConfig project,
                                    RemoteServerConfig server,
                                    String baseDir,
                                    String remotePidFile) {
         if (StringUtils.hasText(server.getCustomStopCommand())) {
-            log.info("Executing custom SSH stop command on [{}@{}]: {}",
-                    server.getUsername(), server.getHost(), server.getCustomStopCommand());
-            SshExecResult res = SshRemoteClient.execCommand(
-                    session, wrapBashLogin(server.getCustomStopCommand()), properties.getSshCommandTimeoutSeconds());
+            log.info("Executing custom stop command on [{}]: {}", node.describe(), server.getCustomStopCommand());
+            SshExecResult res = node.exec(
+                    wrapBashLogin(server.getCustomStopCommand()), properties.getSshCommandTimeoutSeconds());
             if (res.exitCode() != 0) {
-                log.warn("Custom stop command returned non-zero exitCode={} on server [{}]: {}",
-                        res.exitCode(), server.getHost(), res.combinedOutput());
+                log.warn("Custom stop command returned non-zero exitCode={} on node [{}]: {}",
+                        res.exitCode(), node.describe(), res.combinedOutput());
             }
         } else if (project.getBuildTool() != BuildTool.STATIC) {
-            stopRemoteProcessViaSsh(session, server, remotePidFile, baseDir + "/releases/");
+            stopRemoteProcess(node, server, remotePidFile, baseDir + "/releases/");
         }
     }
 
@@ -585,21 +561,15 @@ public class DeployService {
             String remoteBuildFile = project.getBuildTool() == BuildTool.STATIC
                     ? baseDir + "/.quickdeploy/current.build"
                     : baseDir + "/run/current.build";
-            Session session = null;
-            try {
-                session = SshRemoteClient.openSession(server, properties.getSshConnectTimeoutMs());
+            try (NodeClient node = openNode(server)) {
                 String cmd = "cat '" + escapeSingleQuoted(remoteBuildFile) + "' 2>/dev/null | tr -d '[:space:]'";
-                SshExecResult res = SshRemoteClient.execCommand(session, cmd, properties.getSshCommandTimeoutSeconds());
+                SshExecResult res = node.exec(cmd, properties.getSshCommandTimeoutSeconds());
                 if (res.exitCode() == 0 && StringUtils.hasText(res.stdout())) {
                     foundIds.add(res.stdout().trim());
                 }
             } catch (Exception e) {
-                log.debug("Failed to probe remote current.build on [{}@{}]: {}",
-                        server.getUsername(), server.getHost(), e.getMessage());
-            } finally {
-                if (session != null && session.isConnected()) {
-                    session.disconnect();
-                }
+                log.debug("Failed to probe current.build on node [{}]: {}",
+                        server.isLocal() ? "local" : server.getHost(), e.getMessage());
             }
         }
         if (foundIds.size() == 1) {
@@ -674,15 +644,19 @@ public class DeployService {
     /**
      * 生成远程停机脚本：同时停止 app.pid 与 releases 目录下匹配到的所有遗留进程
      */
-    static String buildStopScript(String remotePidFile, String fallbackMatchPattern, long stopTimeoutSeconds) {
+    static String buildStopScript(String remotePidFile, String fallbackMatchPattern, long stopTimeoutSeconds,
+                                  boolean localNode) {
         String pidFileEsc = escapeSingleQuoted(remotePidFile);
         long timeout = Math.max(1, stopTimeoutSeconds);
-        String lookup = buildProcessLookupPipeline(fallbackMatchPattern);
+        String lookup = buildProcessLookupPipeline(fallbackMatchPattern, localNode);
+        // 本机节点的父进程就是 Quick-Deploy 自己，被监控的应用可能正是它（自更新场景），不能排除
+        String parentGuard = localNode ? "" : " && [ \"$PID_VAL\" != \"$PPID\" ]";
         StringBuilder sb = new StringBuilder();
         sb.append("PIDS=''; ");
         sb.append("if [ -f '").append(pidFileEsc).append("' ]; then ");
         sb.append("PID_VAL=$(cat '").append(pidFileEsc).append("' 2>/dev/null | tr -d '[:space:]'); ");
-        sb.append("if [ -n \"$PID_VAL\" ] && [ \"$PID_VAL\" != \"$$\" ] && [ \"$PID_VAL\" != \"$PPID\" ] && kill -0 \"$PID_VAL\" 2>/dev/null; then ");
+        sb.append("if [ -n \"$PID_VAL\" ] && [ \"$PID_VAL\" != \"$$\" ]").append(parentGuard)
+                .append(" && kill -0 \"$PID_VAL\" 2>/dev/null; then ");
         sb.append("PIDS=\"$PID_VAL\"; ");
         sb.append("fi; ");
         sb.append("fi; ");
@@ -713,16 +687,19 @@ public class DeployService {
     }
 
     /**
-     * 生成远程状态探测脚本：先校验 app.pid，失效时通过防自匹配进程扫描兜底查找
+     * 生成状态探测脚本：先校验 app.pid，失效时通过防自匹配进程扫描兜底查找。
+     * localNode=true 时不排除父进程——本机执行时父进程就是 Quick-Deploy 自身，
+     * 而自更新场景下被监控的应用正是它，排除会导致状态误判为 STOPPED。
      */
-    static String buildStatusScript(String remoteBuildFile, String remotePidFile, String baseDir) {
+    static String buildStatusScript(String remoteBuildFile, String remotePidFile, String baseDir, boolean localNode) {
         String buildFileEsc = escapeSingleQuoted(remoteBuildFile);
         String pidFileEsc = escapeSingleQuoted(remotePidFile);
-        String lookup = buildProcessLookupPipeline(baseDir + "/releases/");
+        String lookup = buildProcessLookupPipeline(baseDir + "/releases/", localNode);
+        String parentGuard = localNode ? "" : " || [ \"$PID\" = \"$PPID\" ]";
         return "BUILD_ID=$(cat '" + buildFileEsc + "' 2>/dev/null | tr -d '[:space:]'); "
                 + "PID=''; "
                 + "if [ -f '" + pidFileEsc + "' ]; then PID=$(cat '" + pidFileEsc + "' 2>/dev/null | tr -d '[:space:]'); fi; "
-                + "if [ -n \"$PID\" ] && { [ \"$PID\" = \"$$\" ] || [ \"$PID\" = \"$PPID\" ] || ! kill -0 \"$PID\" 2>/dev/null; }; then PID=''; fi; "
+                + "if [ -n \"$PID\" ] && { [ \"$PID\" = \"$$\" ]" + parentGuard + " || ! kill -0 \"$PID\" 2>/dev/null; }; then PID=''; fi; "
                 + "if [ -z \"$PID\" ]; then "
                 + "  PID=$(" + lookup + " | head -n 1); "
                 + "fi; "
@@ -737,7 +714,7 @@ public class DeployService {
     /**
      * 构建防自匹配的进程查找管道（拆分子串并用 awk 排除当前 bash -lc 包装进程本身）
      */
-    static String buildProcessLookupPipeline(String matchPattern) {
+    static String buildProcessLookupPipeline(String matchPattern, boolean localNode) {
         if (!StringUtils.hasText(matchPattern)) {
             return "";
         }
@@ -745,10 +722,12 @@ public class DeployService {
         int splitIndex = Math.max(1, normalized.length() / 2);
         String p1 = escapeSingleQuoted(normalized.substring(0, splitIndex).replace("\\", "\\\\"));
         String p2 = escapeSingleQuoted(normalized.substring(splitIndex).replace("\\", "\\\\"));
+        String parentVar = localNode ? "" : "-v parent=\"$PPID\" ";
+        String parentFilter = localNode ? "" : "$1 != parent && ";
         return "ps -eo pid=,args= 2>/dev/null | awk -v p1='" + p1 + "' -v p2='" + p2 + "' "
-                + "-v self=\"$$\" -v parent=\"$PPID\" "
+                + "-v self=\"$$\" " + parentVar
                 + "'BEGIN { pat = p1 p2 } "
-                + "$1 != self && $1 != parent && index($0, pat) > 0 "
+                + "$1 != self && " + parentFilter + "index($0, pat) > 0 "
                 + "&& $0 !~ /(^|[[:space:]\\/])(ba)?sh[[:space:]]+-lc([[:space:]]|$)/ "
                 + "{ print $1 }'";
     }
@@ -761,7 +740,7 @@ public class DeployService {
         List<RemoteServerConfig> servers = project.getRemoteServers();
         if (servers == null || servers.isEmpty()) {
             throw new BusinessException(400,
-                    "Project [" + project.getProjectId() + "] has no remote SSH servers configured.");
+                    "Project [" + project.getProjectId() + "] has no deploy target nodes configured (SSH or LOCAL).");
         }
         if (!StringUtils.hasText(serverId)) {
             return servers;
@@ -772,7 +751,7 @@ public class DeployService {
                 .toList();
         if (matched.isEmpty()) {
             throw new BusinessException(404,
-                    "Remote server [" + serverId + "] not found in project [" + project.getProjectId() + "].");
+                    "Deploy target node [" + serverId + "] not found in project [" + project.getProjectId() + "].");
         }
         return matched;
     }

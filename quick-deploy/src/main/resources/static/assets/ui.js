@@ -98,6 +98,7 @@
         { key: 'project', href: 'project.html', label: '项目工作台' },
         { key: 'project-edit', href: 'project-edit.html', label: '项目配置' },
         { key: 'git-mirrors', href: 'git-mirrors.html', label: 'Git 摆渡镜像' },
+        { key: 'databases', href: 'databases.html', label: '数据库查询' },
         { key: 'settings', href: 'settings.html', label: '连接与指南' }
       ];
       header.className = 'topbar';

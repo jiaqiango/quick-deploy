@@ -59,24 +59,27 @@
 | `jvmOpts` | `String` | 否 | `"-Xms256m -Xmx512m"` | 远程启动 Java 进程时的 JVM 参数 |
 | `appArgs` | `String` | 否 | `""` | 远程启动 Java 进程时的应用参数（如 `"--spring.profiles.active=sit"`） |
 | `healthCheckUrl` | `String` | 否 | `""` | 预留健康检查地址 |
-| `remoteServers` | `Array` | 是 | - | 远程目标服务器列表（至少配置 1 台），元素结构见下表 |
+| `remoteServers` | `Array` | 是 | - | 部署目标节点列表（至少配置 1 个，可混用远程与本机节点），元素结构见下表 |
 
-#### `RemoteServerConfig` 远程节点配置字段
+#### `RemoteServerConfig` 部署节点配置字段
 
 | 字段名 | 类型 | 必填 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
 | `serverId` | `String` | 否 | `"default"` | 节点唯一标识（如 `"node-1"`、`"node-2"`） |
-| `host` | `String` | 是 | - | 远程服务器 IP 或主机名 |
-| `port` | `Integer` | 否 | `22` | SSH 端口 |
-| `username` | `String` | 是 | `"root"` | SSH 登录用户名 |
-| `authType` | `String` | 否 | `"PASSWORD"` | 认证方式：`"PASSWORD"`（密码认证）或 `"PRIVATE_KEY"`（私钥认证） |
-| `password` | `String` | 条件 | - | `authType = "PASSWORD"` 时的 SSH 密码 |
+| `nodeType` | `String` | 否 | `"SSH"` | 部署位置：`"SSH"`（远程服务器，SFTP + SSH）或 `"LOCAL"`（Quick-Deploy 所在本机，产物复制 + 本机 bash，无需 SSH 凭据） |
+| `host` | `String` | 条件 | - | `nodeType = "SSH"` 时必填：远程服务器 IP 或主机名；`LOCAL` 由服务端归一化为 `localhost` |
+| `port` | `Integer` | 否 | `22` | SSH 端口（`LOCAL` 节点归一化为 `0`） |
+| `username` | `String` | 条件 | `"root"` | `nodeType = "SSH"` 时必填：SSH 登录用户名；`LOCAL` 记为服务运行账号 |
+| `authType` | `String` | 否 | `"PASSWORD"` | 认证方式：`"PASSWORD"`（密码认证）或 `"PRIVATE_KEY"`（私钥认证）；`LOCAL` 节点忽略 |
+| `password` | `String` | 条件 | - | `nodeType = "SSH"` 且 `authType = "PASSWORD"` 时的 SSH 密码；`LOCAL` 节点无需填写（传入会被清空） |
 | `privateKeyPath` | `String` | 条件 | - | `authType = "PRIVATE_KEY"` 时，**编译服务器本地**的私钥文件路径（如 `"/root/.ssh/id_rsa"`） |
 | `privateKeyPassphrase` | `String` | 否 | - | 私钥口令（若私钥有加密口令则填写） |
-| `remoteDeployDir` | `String` | 是 | - | 远程服务器上的应用部署根目录（如 `"/tpsys/applications/apps/policy-admin"`） |
-| `remoteJavaBin` | `String` | 否 | `"java"` | 远程服务器上的 Java 可执行文件路径（如 `"/usr/local/jdk17/bin/java"`） |
+| `remoteDeployDir` | `String` | 是 | - | 目标节点上的应用部署根目录（如 `"/tpsys/applications/apps/policy-admin"`）；`LOCAL` 节点须为本机绝对路径且不能是 `/`、`/etc`、`/usr`、`/var`、`/home` 等系统目录 |
+| `remoteJavaBin` | `String` | 否 | `"java"` | 目标节点上的 Java 可执行文件路径（如 `"/usr/local/jdk17/bin/java"`） |
 | `customRestartCommand` | `String` | 否 | `""` | 自定义重启命令（如 `"systemctl restart policy-admin"`）；留空则使用内置 PID 优雅停机 + `nohup java -jar` 托管启动 |
 | `customStopCommand` | `String` | 否 | `""` | 自定义停止命令；留空则按 `{remoteDeployDir}/run/app.pid` 自动执行 `kill -15` -> `kill -9` |
+
+> `LOCAL` 本机节点依赖 `bash`（Linux / macOS / WSL），目录结构与远程一致（`releases/{buildId}`、`run/app.pid`、`run/current.build`、`logs/app.log`），`/deploy`、`/restart`、`/stop`、`/status`、`/logs` 与回滚用法完全相同。
 
 ---
 

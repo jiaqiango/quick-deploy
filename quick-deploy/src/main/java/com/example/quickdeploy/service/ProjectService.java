@@ -7,14 +7,22 @@ import com.example.quickdeploy.model.RemoteServerConfig;
 import com.example.quickdeploy.model.SshAuthType;
 import com.example.quickdeploy.model.dto.ProjectRequest;
 import com.example.quickdeploy.repository.WorkspaceRepository;
+import com.example.quickdeploy.util.CommandUtils;
+import com.example.quickdeploy.util.SshRemoteClient;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Set;
 
 @Service
 public class ProjectService {
+
+    /** 本地节点禁止直接部署到这些系统目录，避免静态包替换时误删系统文件 */
+    private static final Set<String> UNSAFE_LOCAL_DIRS = Set.of(
+            "/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/opt", "/proc",
+            "/root", "/run", "/sbin", "/srv", "/sys", "/tmp", "/usr", "/var", "/home");
 
     private final WorkspaceRepository workspaceRepository;
 
@@ -65,7 +73,7 @@ public class ProjectService {
 
     private void validateRemoteServers(List<RemoteServerConfig> servers) {
         if (servers == null || servers.isEmpty()) {
-            throw new BusinessException(400, "At least one remote SSH/SFTP server must be configured");
+            throw new BusinessException(400, "At least one deploy target node (SSH or LOCAL) must be configured");
         }
         for (int i = 0; i < servers.size(); i++) {
             RemoteServerConfig server = servers.get(i);
@@ -74,6 +82,18 @@ public class ProjectService {
             }
             if (!StringUtils.hasText(server.getRemoteJavaBin())) {
                 server.setRemoteJavaBin("java");
+            }
+            if (server.isLocal()) {
+                normalizeLocalNode(server);
+                continue;
+            }
+            if (!StringUtils.hasText(server.getHost())) {
+                throw new BusinessException(400,
+                        "host is required for SSH server [" + server.getServerId() + "]");
+            }
+            if (!StringUtils.hasText(server.getUsername())) {
+                throw new BusinessException(400,
+                        "username is required for SSH server [" + server.getServerId() + "]");
             }
             if (server.getPort() <= 0 || server.getPort() > 65535) {
                 server.setPort(22);
@@ -91,6 +111,33 @@ public class ProjectService {
                 }
             }
         }
+    }
+
+    /**
+     * 本地节点：无需 SSH 凭据，部署目录必须是本机绝对路径且不能是系统目录
+     */
+    private void normalizeLocalNode(RemoteServerConfig server) {
+        if (CommandUtils.isWindows()) {
+            throw new BusinessException(400,
+                    "本地节点部署依赖 bash，仅支持 Linux / macOS / WSL；Windows 上的服务请改用 SSH 远程节点");
+        }
+        String deployDir = SshRemoteClient.normalizeRemotePath(server.getRemoteDeployDir());
+        if (!deployDir.startsWith("/")) {
+            throw new BusinessException(400,
+                    "本地节点 [" + server.getServerId() + "] 的 remoteDeployDir 必须是本机绝对路径: " + deployDir);
+        }
+        if (UNSAFE_LOCAL_DIRS.contains(deployDir)) {
+            throw new BusinessException(400,
+                    "本地节点 [" + server.getServerId() + "] 的 remoteDeployDir 不能是系统目录: " + deployDir);
+        }
+        server.setRemoteDeployDir(deployDir);
+        server.setHost("localhost");
+        server.setUsername(System.getProperty("user.name", "local"));
+        server.setPort(0);
+        server.setAuthType(SshAuthType.PASSWORD);
+        server.setPassword(null);
+        server.setPrivateKeyPath(null);
+        server.setPrivateKeyPassphrase(null);
     }
 
     public ProjectConfig getProject(String projectId) {

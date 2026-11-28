@@ -27,6 +27,7 @@
     function createEmptyServer(idx) {
       return {
         serverId: 'node-' + idx,
+        nodeType: 'SSH',
         host: '',
         port: 22,
         username: 'root',
@@ -78,6 +79,7 @@
       };
       serverRows[idx] = {
         serverId: get('s-serverId').trim(),
+        nodeType: get('s-nodeType') || 'SSH',
         host: get('s-host').trim(),
         port: parseInt(get('s-port'), 10) || 22,
         username: get('s-username').trim(),
@@ -102,10 +104,14 @@
 
       serversListEl.innerHTML = serverRows.map((s, idx) => {
         const isKey = s.authType === 'PRIVATE_KEY';
+        const isLocal = s.nodeType === 'LOCAL';
+        const sshOnly = isLocal ? ' hidden' : '';
+        const star = isLocal ? '' : ' <span class="required">*</span>';
         return (
           '<div class="server-block" data-idx="' + idx + '">' +
           '  <div class="server-block-head">' +
-          '    <strong>节点 #' + (idx + 1) + ' <span class="mono muted">' + ui.escapeHtml(s.serverId || '') + '</span></strong>' +
+          '    <strong>节点 #' + (idx + 1) + ' <span class="mono muted">' + ui.escapeHtml(s.serverId || '') + '</span>' +
+          (isLocal ? ' <span class="badge badge-info">本地节点</span>' : '') + '</strong>' +
           '    <div class="toolbar-group">' +
           '      <button type="button" class="btn btn-xs act-dup-server" data-idx="' + idx + '">复制节点</button>' +
           (serverRows.length > 1
@@ -119,45 +125,57 @@
           '      <input type="text" class="input mono s-serverId" value="' + ui.escapeHtml(s.serverId || '') + '" placeholder="node-' + (idx + 1) + '">' +
           '    </div>' +
           '    <div class="form-group">' +
-          '      <label class="form-label">服务器主机/IP (host) <span class="required">*</span></label>' +
-          '      <input type="text" class="input mono s-host" value="' + ui.escapeHtml(s.host || '') + '" placeholder="192.168.10.21" required>' +
+          '      <label class="form-label">部署位置 (nodeType)</label>' +
+          '      <select class="select s-nodeType" data-idx="' + idx + '">' +
+          '        <option value="SSH"' + (!isLocal ? ' selected' : '') + '>SSH（远程服务器）</option>' +
+          '        <option value="LOCAL"' + (isLocal ? ' selected' : '') + '>LOCAL（本机节点）</option>' +
+          '      </select>' +
           '    </div>' +
-          '    <div class="form-group">' +
+          '    <div class="form-group' + sshOnly + '">' +
+          '      <label class="form-label">服务器主机/IP (host)' + star + '</label>' +
+          '      <input type="text" class="input mono s-host" value="' + ui.escapeHtml(s.host || '') + '" placeholder="192.168.10.21">' +
+          '    </div>' +
+          '    <div class="form-group' + sshOnly + '">' +
           '      <label class="form-label">SSH 端口 (port)</label>' +
           '      <input type="number" class="input mono s-port" value="' + ui.escapeHtml(s.port || 22) + '" min="1" max="65535">' +
           '    </div>' +
-          '    <div class="form-group">' +
-          '      <label class="form-label">SSH 用户名 (username) <span class="required">*</span></label>' +
-          '      <input type="text" class="input mono s-username" value="' + ui.escapeHtml(s.username || 'root') + '" required>' +
+          '    <div class="form-group' + sshOnly + '">' +
+          '      <label class="form-label">SSH 用户名 (username)' + star + '</label>' +
+          '      <input type="text" class="input mono s-username" value="' + ui.escapeHtml(s.username || 'root') + '">' +
           '    </div>' +
-          '    <div class="form-group">' +
+          '    <div class="form-group' + sshOnly + '">' +
           '      <label class="form-label">认证方式 (authType)</label>' +
           '      <select class="select s-authType" data-idx="' + idx + '">' +
           '        <option value="PASSWORD"' + (!isKey ? ' selected' : '') + '>PASSWORD（密码认证）</option>' +
           '        <option value="PRIVATE_KEY"' + (isKey ? ' selected' : '') + '>PRIVATE_KEY（编译机私钥）</option>' +
           '      </select>' +
           '    </div>' +
-          '    <div class="form-group' + (isKey ? ' hidden' : '') + ' grp-pw">' +
+          '    <div class="form-group' + (isKey && !isLocal ? '' : ' hidden') + ' grp-pw">' +
           '      <label class="form-label">SSH 密码 (password) <span class="required">*</span></label>' +
           '      <div class="input-group">' +
           '        <input type="password" class="input mono s-password" value="' + ui.escapeHtml(s.password || '') + '" placeholder="输入 SSH 密码">' +
           '        <button type="button" class="btn btn-xs toggle-pw">显示</button>' +
           '      </div>' +
           '    </div>' +
-          '    <div class="form-group' + (!isKey ? ' hidden' : '') + ' grp-key">' +
+          '    <div class="form-group' + (!isKey || isLocal ? ' hidden' : '') + ' grp-key">' +
           '      <label class="form-label">私钥路径 (privateKeyPath) <span class="required">*</span></label>' +
           '      <input type="text" class="input mono s-privateKeyPath" value="' + ui.escapeHtml(s.privateKeyPath || '') + '" placeholder="/root/.ssh/id_rsa">' +
           '    </div>' +
-          '    <div class="form-group' + (!isKey ? ' hidden' : '') + ' grp-key">' +
+          '    <div class="form-group' + (!isKey || isLocal ? ' hidden' : '') + ' grp-key">' +
           '      <label class="form-label">私钥口令 (passphrase，可选)</label>' +
           '      <input type="password" class="input mono s-privateKeyPassphrase" value="' + ui.escapeHtml(s.privateKeyPassphrase || '') + '">' +
           '    </div>' +
+          (isLocal
+            ? '    <div class="form-group" style="grid-column:span 3;">' +
+              '      <span class="form-hint">本机节点：直接在 Quick-Deploy 服务所在机器上部署，无需 SSH 账号密码；目录结构与远程一致（releases / run / logs），依赖 bash。</span>' +
+              '    </div>'
+            : '') +
           '    <div class="form-group" style="grid-column:span 2;">' +
-          '      <label class="form-label">远程部署目录 (remoteDeployDir) <span class="required">*</span></label>' +
+          '      <label class="form-label">' + (isLocal ? '本地部署目录' : '远程部署目录') + ' (remoteDeployDir) <span class="required">*</span></label>' +
           '      <input type="text" class="input mono s-remoteDeployDir" value="' + ui.escapeHtml(s.remoteDeployDir || '') + '" placeholder="' + (isStatic ? '/usr/share/nginx/html/demo-web' : '/opt/apps/order-service') + '" required>' +
           '    </div>' +
           '    <div class="form-group' + (isStatic ? ' hidden' : '') + '">' +
-          '      <label class="form-label">远程 Java 路径 (remoteJavaBin)</label>' +
+          '      <label class="form-label">' + (isLocal ? '本地 Java 路径' : '远程 Java 路径') + ' (remoteJavaBin)</label>' +
           '      <input type="text" class="input mono s-remoteJavaBin" value="' + ui.escapeHtml(s.remoteJavaBin || 'java') + '" placeholder="java 或 /usr/local/jdk17/bin/java">' +
           '    </div>' +
           '    <div class="form-group" style="grid-column:span 2;">' +
@@ -173,6 +191,13 @@
         );
       }).join('');
 
+      serversListEl.querySelectorAll('.s-nodeType').forEach((sel) => {
+        sel.addEventListener('change', (e) => {
+          const idx = Number(e.target.dataset.idx);
+          syncServerFromDom(idx);
+          renderServers();
+        });
+      });
       serversListEl.querySelectorAll('.s-authType').forEach((sel) => {
         sel.addEventListener('change', (e) => {
           const idx = Number(e.target.dataset.idx);
@@ -257,6 +282,7 @@
         healthCheckUrl: document.getElementById('f-healthCheckUrl').value.trim(),
         remoteServers: serverRows.map((s, idx) => ({
           serverId: s.serverId || ('node-' + (idx + 1)),
+          nodeType: s.nodeType === 'LOCAL' ? 'LOCAL' : 'SSH',
           host: s.host,
           port: s.port || 22,
           username: s.username || 'root',
@@ -280,14 +306,20 @@
         return '请填写项目名称 (name)';
       }
       if (!payload.remoteServers || payload.remoteServers.length === 0) {
-        return '至少配置一台远程目标服务器';
+        return '至少配置一个部署目标节点';
       }
       for (let i = 0; i < payload.remoteServers.length; i++) {
         const s = payload.remoteServers[i];
         const tag = s.serverId || ('节点 #' + (i + 1));
+        if (!s.remoteDeployDir) return '节点 [' + tag + '] 的 remoteDeployDir 不能为空';
+        if (s.nodeType === 'LOCAL') {
+          if (!s.remoteDeployDir.startsWith('/')) {
+            return '本地节点 [' + tag + '] 的部署目录必须是本机绝对路径（以 / 开头）';
+          }
+          continue;
+        }
         if (!s.host) return '节点 [' + tag + '] 的 host 不能为空';
         if (!s.username) return '节点 [' + tag + '] 的 SSH username 不能为空';
-        if (!s.remoteDeployDir) return '节点 [' + tag + '] 的 remoteDeployDir 不能为空';
         if (s.authType === 'PRIVATE_KEY' && !s.privateKeyPath) {
           return '节点 [' + tag + '] 选择 PRIVATE_KEY 时必须填写 privateKeyPath';
         }

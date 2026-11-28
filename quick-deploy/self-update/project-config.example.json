@@ -1,0 +1,24 @@
+{
+  "projectId": "quick-deploy",
+  "name": "Quick-Deploy 自身（本机自更新）",
+  "buildTool": "MAVEN",
+  "buildArgs": "clean package -DskipTests",
+  "offlineBuild": false,
+  "mavenSettingsPath": "",
+  "jdkHome": "",
+  "subModulePath": "",
+  "artifactRelPath": "",
+  "jvmOpts": "-Xms256m -Xmx512m",
+  "appArgs": "--server.port=9090",
+  "healthCheckUrl": "http://127.0.0.1:9090/",
+  "remoteServers": [
+    {
+      "serverId": "self",
+      "nodeType": "LOCAL",
+      "remoteDeployDir": "/opt/apps/quick-deploy",
+      "remoteJavaBin": "java",
+      "customRestartCommand": "( setsid nohup bash /opt/apps/quick-deploy/handover.sh </dev/null >> /opt/apps/quick-deploy/logs/self-update.log 2>&1 & )",
+      "customStopCommand": ""
+    }
+  ]
+}
