@@ -1,0 +1,43 @@
+package com.example.quickdeploy.config;
+
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+import org.springframework.web.filter.OncePerRequestFilter;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+
+@Component
+public class ApiTokenFilter extends OncePerRequestFilter {
+
+    private static final String TOKEN_HEADER = "X-Deploy-Token";
+    private final DeployProperties properties;
+
+    public ApiTokenFilter(DeployProperties properties) {
+        this.properties = properties;
+    }
+
+    @Override
+    protected void doFilterInternal(HttpServletRequest request,
+                                    HttpServletResponse response,
+                                    FilterChain filterChain) throws ServletException, IOException {
+        String configuredToken = properties.getApiToken();
+        if (StringUtils.hasText(configuredToken) && request.getRequestURI().startsWith("/api/")) {
+            String requestToken = request.getHeader(TOKEN_HEADER);
+            if (!configuredToken.equals(requestToken)) {
+                response.setStatus(HttpStatus.UNAUTHORIZED.value());
+                response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+                response.getWriter().write("{\"code\":401,\"message\":\"Unauthorized: invalid or missing X-Deploy-Token\",\"data\":null}");
+                return;
+            }
+        }
+        filterChain.doFilter(request, response);
+    }
+}

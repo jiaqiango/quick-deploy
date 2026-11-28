@@ -1,0 +1,127 @@
+{
+  "policy-gateway": {
+    "projectId": "policy-gateway",
+    "name": "保单中心-API网关与认证服务",
+    "buildTool": "MAVEN",
+    "buildArgs": "clean package -DskipTests",
+    "offlineBuild": false,
+    "mavenSettingsPath": "/opt/maven/conf/settings-intranet.xml",
+    "jdkHome": "/usr/local/jdk17",
+    "subModulePath": "policy-gateway",
+    "artifactRelPath": "",
+    "jvmOpts": "-Xms512m -Xmx1024m -XX:+UseG1GC",
+    "appArgs": "--spring.profiles.active=sit",
+    "remoteServers": [
+      {
+        "serverId": "node-1",
+        "host": "192.168.10.21",
+        "port": 22,
+        "username": "appuser",
+        "authType": "PASSWORD",
+        "password": "YourSshPassword123",
+        "remoteDeployDir": "/opt/apps/policy-gateway",
+        "remoteJavaBin": "/usr/local/jdk17/bin/java",
+        "customRestartCommand": "",
+        "customStopCommand": ""
+      }
+    ]
+  },
+  "policy-query": {
+    "projectId": "policy-query",
+    "name": "保单中心-查询编排服务",
+    "buildTool": "MAVEN",
+    "buildArgs": "clean package -DskipTests",
+    "offlineBuild": false,
+    "mavenSettingsPath": "/opt/maven/conf/settings-intranet.xml",
+    "jdkHome": "/usr/local/jdk17",
+    "subModulePath": "policy-query",
+    "artifactRelPath": "",
+    "jvmOpts": "-Xms1024m -Xmx2048m -XX:+UseG1GC",
+    "appArgs": "--spring.profiles.active=sit",
+    "remoteServers": [
+      {
+        "serverId": "node-1",
+        "host": "192.168.10.21",
+        "port": 22,
+        "username": "appuser",
+        "authType": "PASSWORD",
+        "password": "YourSshPassword123",
+        "remoteDeployDir": "/opt/apps/policy-query",
+        "remoteJavaBin": "/usr/local/jdk17/bin/java",
+        "customRestartCommand": "",
+        "customStopCommand": ""
+      }
+    ]
+  },
+  "policy-ingest": {
+    "projectId": "policy-ingest",
+    "name": "保单中心-数据接入服务",
+    "buildTool": "MAVEN",
+    "buildArgs": "clean package -DskipTests",
+    "offlineBuild": false,
+    "mavenSettingsPath": "/opt/maven/conf/settings-intranet.xml",
+    "jdkHome": "/usr/local/jdk17",
+    "subModulePath": "policy-ingest",
+    "artifactRelPath": "",
+    "jvmOpts": "-Xms1024m -Xmx2048m -XX:+UseG1GC",
+    "appArgs": "--spring.profiles.active=sit",
+    "remoteServers": [
+      {
+        "serverId": "node-1",
+        "host": "192.168.10.21",
+        "port": 22,
+        "username": "appuser",
+        "authType": "PASSWORD",
+        "password": "YourSshPassword123",
+        "remoteDeployDir": "/opt/apps/policy-ingest",
+        "remoteJavaBin": "/usr/local/jdk17/bin/java",
+        "customRestartCommand": "",
+        "customStopCommand": ""
+      }
+    ]
+  },
+  "policy-admin": {
+    "projectId": "policy-admin",
+    "name": "保单中心-运营管理后台服务",
+    "buildTool": "MAVEN",
+    "buildArgs": "clean package -DskipTests",
+    "offlineBuild": false,
+    "mavenSettingsPath": "/opt/maven/conf/settings-intranet.xml",
+    "jdkHome": "/usr/local/jdk17",
+    "subModulePath": "policy-admin",
+    "artifactRelPath": "",
+    "jvmOpts": "-Xms512m -Xmx1024m -XX:+UseG1GC",
+    "appArgs": "--spring.profiles.active=sit",
+    "remoteServers": [
+      {
+        "serverId": "node-1",
+        "host": "192.168.10.21",
+        "port": 22,
+        "username": "appuser",
+        "authType": "PASSWORD",
+        "password": "YourSshPassword123",
+        "remoteDeployDir": "/opt/apps/policy-admin",
+        "remoteJavaBin": "/usr/local/jdk17/bin/java",
+        "customRestartCommand": "",
+        "customStopCommand": ""
+      }
+    ]
+  },
+  "policy-web": {
+    "projectId": "policy-web",
+    "name": "保单中心-前端管理后台",
+    "buildTool": "STATIC",
+    "remoteServers": [
+      {
+        "serverId": "node-1",
+        "host": "10.33.74.221",
+        "port": 22,
+        "username": "appuser",
+        "authType": "PASSWORD",
+        "password": "YourSshPassword123",
+        "remoteDeployDir": "/tpsys/applications/apps/policy-web",
+        "customRestartCommand": ""
+      }
+    ]
+  }
+}

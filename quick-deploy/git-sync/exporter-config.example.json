@@ -1,0 +1,19 @@
+{
+  "mirrorId": "order-service",
+  "sourceUrl": "https://github.com/example-org/order-service.git",
+  "sourceAuth": {
+    "authType": "HTTPS_TOKEN",
+    "httpsUsername": "oauth2",
+    "httpsToken": "YOUR_EXTERNAL_GIT_TOKEN"
+  },
+  "workDir": "./exporter-work/order-service",
+  "outputDir": "./ferry-out/order-service",
+  "gitBin": "git",
+  "gitTimeoutSeconds": 600,
+  "intervalSeconds": 60,
+  "syncTags": true,
+  "branchIncludePrefixes": [],
+  "branchExcludePrefixes": [],
+  "uploadUrl": "",
+  "apiToken": ""
+}

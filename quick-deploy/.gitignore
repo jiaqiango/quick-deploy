@@ -1,0 +1,41 @@
+# Maven / Java build output
+target/
+*.class
+
+# Runtime workspaces (sources, artifacts, logs, PIDs and local configuration)
+/workspaces/
+/logs/
+*.log
+*.pid
+
+# Local Git sync configuration
+/git-sync/exporter-config.json
+/git-sync/importer-config.json
+
+# Python cache and virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# IDE configuration
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+
+# Local environment variables
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# OS and editor temporary files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~

@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script>
+    (function () {
+      var p = window.location.pathname || '/';
+      if (p !== '/' && !p.endsWith('/') && !/\.html?$/i.test(p)) {
+        var b = document.createElement('base');
+        b.href = window.location.origin + p + '/';
+        document.head.appendChild(b);
+      }
+    })();
+  </script>
+  <title>项目与服务器配置 — Quick-Deploy</title>
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+  <header id="qd-topbar"></header>
+
+  <main class="container">
+    <div class="page-header">
+      <div class="page-title-wrap">
+        <div class="breadcrumb">
+          <a href="index.html">控制台总览</a>
+          <span>/</span>
+          <span id="pe-crumb">新建项目</span>
+        </div>
+        <h1 class="page-title" id="pe-title">新建部署项目</h1>
+        <p class="page-subtitle">配置项目编译方式、JVM 运行参数及一台或多台 SSH / SFTP 远程目标服务器。</p>
+      </div>
+      <div class="page-actions">
+        <select class="select" id="pe-existing-select" style="width:auto;min-width:210px;" aria-label="选择已有项目进行编辑">
+          <option value="">+ 创建新项目...</option>
+        </select>
+        <button type="button" class="btn" id="btn-json-io">导入 / 导出 JSON</button>
+        <a href="index.html" class="btn">返回总览</a>
+      </div>
+    </div>
+
+    <div id="pe-banner"></div>
+
+    <div class="card mb-2" id="pe-presets-bar">
+      <div class="card-body" style="padding:12px 18px;">
+        <div class="flex-between" style="flex-wrap:wrap;gap:10px;">
+          <span class="secondary" style="font-size:13px;"><strong>快速填充模板：</strong></span>
+          <div class="toolbar-group">
+            <button type="button" class="btn btn-sm preset-btn" data-preset="maven-single">Maven 单体应用</button>
+            <button type="button" class="btn btn-sm preset-btn" data-preset="maven-multi">Maven 多模块子服务</button>
+            <button type="button" class="btn btn-sm preset-btn" data-preset="gradle">Gradle 服务</button>
+            <button type="button" class="btn btn-sm preset-btn" data-preset="static">STATIC 前端静态站点</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <form id="project-form" class="stack-lg" novalidate>
+      <!-- 1. 基础配置 -->
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">1. 基础信息与构建工具</h2>
+        </div>
+        <div class="card-body">
+          <div class="form-grid">
+            <div class="form-group">
+              <label class="form-label" for="f-projectId">项目 ID (projectId) <span class="required">*</span></label>
+              <input type="text" class="input mono" id="f-projectId" required placeholder="例如 order-service（2-64位字母、数字、_ 或 -）">
+              <span class="form-hint">仅允许字母、数字、下划线或短横线，创建后作为工作区目录名不可变更。</span>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="f-name">项目名称 <span class="required">*</span></label>
+              <input type="text" class="input" id="f-name" required placeholder="例如 订单核心服务">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="f-buildTool">构建类型 (buildTool)</label>
+              <select class="select" id="f-buildTool">
+                <option value="MAVEN">MAVEN（Java Maven 构建 JAR/WAR）</option>
+                <option value="GRADLE">GRADLE（Java Gradle 构建 JAR/WAR）</option>
+                <option value="STATIC">STATIC（前端 dist.zip 静态包直发）</option>
+              </select>
+            </div>
+            <div class="form-group" id="grp-subModulePath">
+              <label class="form-label" for="f-subModulePath">子模块相对路径 (subModulePath)</label>
+              <input type="text" class="input mono" id="f-subModulePath" placeholder="例如 policy-admin（多模块工程自动追加 -pl xxx -am）">
+              <span class="form-hint" id="hint-subModulePath">单模块项目留空；STATIC 模式可填静态目录子路径。</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. 编译参数 -->
+      <section class="card" id="sec-build-opts">
+        <div class="card-header">
+          <h2 class="card-title">2. 编译机打包参数</h2>
+        </div>
+        <div class="card-body">
+          <div class="form-grid">
+            <div class="form-group full">
+              <label class="form-label" for="f-buildArgs">构建命令参数 (buildArgs)</label>
+              <input type="text" class="input mono" id="f-buildArgs" value="clean package -DskipTests" placeholder="clean package -DskipTests">
+            </div>
+            <div class="form-group" id="grp-mavenSettings">
+              <label class="form-label" for="f-mavenSettingsPath">Maven settings.xml 路径 (可选)</label>
+              <input type="text" class="input mono" id="f-mavenSettingsPath" placeholder="例如 /opt/maven/conf/settings-intranet.xml">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="f-jdkHome">自定义 JDK 目录 (jdkHome，可选)</label>
+              <input type="text" class="input mono" id="f-jdkHome" placeholder="例如 /usr/local/jdk17">
+            </div>
+            <div class="form-group full">
+              <label class="form-label" for="f-artifactRelPath">显式指定产物相对路径 (artifactRelPath，可选)</label>
+              <input type="text" class="input mono" id="f-artifactRelPath" placeholder="留空自动扫描 target/ 或 build/libs/ 下最大可执行 Fat JAR/WAR">
+            </div>
+            <div class="form-group full">
+              <label class="check-row">
+                <input type="checkbox" id="f-offlineBuild">
+                <span>启用内网离线构建模式 (offlineBuild：Maven 自动追加 <code class="tag-code">-o</code> / Gradle 自动追加 <code class="tag-code">--offline</code>)</span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. 运行时启动参数 -->
+      <section class="card" id="sec-runtime-opts">
+        <div class="card-header">
+          <h2 class="card-title">3. 远程 JVM 与应用启动参数</h2>
+        </div>
+        <div class="card-body">
+          <div class="form-grid">
+            <div class="form-group">
+              <label class="form-label" for="f-jvmOpts">JVM 参数 (jvmOpts)</label>
+              <input type="text" class="input mono" id="f-jvmOpts" value="-Xms256m -Xmx512m" placeholder="-Xms512m -Xmx1024m -XX:+UseG1GC">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="f-appArgs">应用启动参数 (appArgs)</label>
+              <input type="text" class="input mono" id="f-appArgs" placeholder="例如 --spring.profiles.active=prod --server.port=8081">
+            </div>
+            <div class="form-group full">
+              <label class="form-label" for="f-healthCheckUrl">健康检查地址 (healthCheckUrl，预留)</label>
+              <input type="text" class="input mono" id="f-healthCheckUrl" placeholder="例如 http://127.0.0.1:8081/actuator/health">
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 远程服务器节点 -->
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">4. 远程目标 SSH / SFTP 服务器节点 (<span id="server-count-label">1</span>)</h2>
+          <button type="button" class="btn btn-sm btn-outline-primary" id="btn-add-server">+ 添加节点</button>
+        </div>
+        <div class="card-body stack-md" id="servers-list"></div>
+      </section>
+
+      <div class="flex-between" style="flex-wrap:wrap;gap:12px;">
+        <div class="muted" style="font-size:12.5px;">保存后将立即写入服务端 <code class="tag-code">workspaces/{projectId}/project.json</code>。</div>
+        <div class="toolbar-group">
+          <a href="index.html" class="btn">取消</a>
+          <button type="submit" class="btn btn-primary" id="btn-save-project">保存项目配置</button>
+        </div>
+      </div>
+    </form>
+  </main>
+
+  <script defer src="assets/api.js"></script>
+  <script defer src="assets/ui.js"></script>
+  <script defer src="assets/page-project-edit.js"></script>
+</body>
+</html>

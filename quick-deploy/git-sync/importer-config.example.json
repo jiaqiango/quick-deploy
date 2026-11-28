@@ -1,0 +1,36 @@
+{
+  "mirrorId": "order-service",
+  "targetRepoUrl": "ssh://git@gitlab.corp.internal:2222/team/order-service.git",
+  "targetAuth": {
+    "authType": "SSH_KEY",
+    "sshPrivateKeyPath": "/root/.ssh/id_ed25519_gitlab",
+    "sshPrivateKeyPassphrase": ""
+  },
+  "workDir": "./workspaces/git-mirrors/order-service",
+  "inboxDir": "./workspaces/git-mirrors/order-service/inbox",
+  "gitBin": "git",
+  "gitTimeoutSeconds": 600,
+  "intervalSeconds": 10,
+  "syncTags": true,
+  "pruneTargetRefs": true,
+  "forcePush": true,
+  "branchIncludePrefixes": [],
+  "branchExcludePrefixes": [],
+  "emailRewriteRule": {
+    "exactEmailMap": {
+      "alice@gmail.com": {
+        "email": "alice.zhang@corp.internal",
+        "name": "Alice Zhang"
+      }
+    },
+    "domainMap": {
+      "vendor-ext.com": "corp.internal"
+    },
+    "fallbackMode": "REPLACE_DOMAIN",
+    "fallbackDomain": "sync.corp.internal",
+    "rewriteAuthor": true,
+    "rewriteCommitter": true,
+    "rewriteTagger": true,
+    "rewriteTrailers": true
+  }
+}
