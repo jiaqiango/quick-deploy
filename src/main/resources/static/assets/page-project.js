@@ -16,6 +16,7 @@
       asyncLogLines: [],
       runtimeLogLines: [],
       deploymentPollBusy: false,
+      activeDeploymentIds: new Set(),
       timers: {
         asyncBuild: null,
         buildLog: null,
@@ -205,6 +206,11 @@
       document.getElementById('rl-path-hint').textContent = isStatic
         ? '(.quickdeploy/deploy.log)'
         : '(logs/app.log)';
+      const stopAllBtn = document.getElementById('btn-rt-stop-all');
+      if (stopAllBtn) {
+        stopAllBtn.disabled = Boolean(p.consoleSelfUpdate);
+        stopAllBtn.title = p.consoleSelfUpdate ? '控制台自身更新项目禁止在控制台内停机，请在维护窗口通过主机插件 CLI 操作' : '';
+      }
     }
 
     const deploymentPhases = {
@@ -219,7 +225,12 @@
       state.deploymentPollBusy = true;
       try {
         const records = await api.listDeployments(state.projectId);
-        const list = Array.isArray(records) ? records.slice() : [];
+        const list = Array.isArray(records) ? await Promise.all(records.map(async (record) => {
+          if (record.terminal) return record;
+          try { return await api.getDeployment(state.projectId, record.deploymentId); } catch (_) { return record; }
+        })) : [];
+        const justFinished = list.some((r) => r.terminal && state.activeDeploymentIds.has(r.deploymentId));
+        state.activeDeploymentIds = new Set(list.filter((r) => !r.terminal).map((r) => r.deploymentId));
         list.sort((a, b) => String(b.startedAt || '').localeCompare(String(a.startedAt || '')));
         document.getElementById('deployment-progress').innerHTML = list.length
           ? list.slice(0, 12).map((r) =>
@@ -246,6 +257,15 @@
             }
           });
         });
+        if (justFinished) {
+          const freshProject = await api.getProject(state.projectId).catch(() => null);
+          if (freshProject) {
+            state.project = freshProject;
+            renderProjectMeta();
+            renderBuildsTable();
+            populateDeploySelectors();
+          }
+        }
       } finally {
         state.deploymentPollBusy = false;
       }
@@ -371,8 +391,8 @@
         renderRuntimeTable();
 
         resEl.innerHTML =
-          '<div class="banner banner-success" style="margin-bottom:0;flex-direction:column;align-items:stretch;">' +
-          '  <div class="flex-between"><strong>全链路发布完成！</strong>' + ui.statusBadge(rt.overallStatus) + '</div>' +
+          '<div class="banner ' + (rt.overallStatus === 'STARTING' ? 'banner-info' : 'banner-success') + '" style="margin-bottom:0;flex-direction:column;align-items:stretch;">' +
+          '  <div class="flex-between"><strong>' + (rt.overallStatus === 'STARTING' ? '构建成功，自身更新任务已受理！' : '全链路发布完成！') + '</strong>' + ui.statusBadge(rt.overallStatus) + '</div>' +
           '  <div class="grid-3 mt-1" style="font-size:12.5px;">' +
           '    <div><strong>1. 源码上传</strong><div class="mono">版本: ' + ui.escapeHtml(up.sourceVersion || '-') + '<br>文件数: ' + ui.escapeHtml(up.extractedFileCount) + ' (' + ui.fmtBytes(up.archiveSizeBytes) + ')</div></div>' +
           '    <div><strong>2. 构建归档</strong><div class="mono">构建号: ' + ui.escapeHtml(bld.buildId || '-') + '<br>产物: ' + ui.escapeHtml(bld.artifactFileName || '-') + ' (' + ui.fmtDuration(bld.durationMillis) + ')</div></div>' +
@@ -382,7 +402,7 @@
           '  </div>' +
           '</div>';
 
-        ui.toast('success', '全链路发布成功', '构建号: ' + (bld.buildId || ''));
+        ui.toast(rt.overallStatus === 'STARTING' ? 'info' : 'success', rt.overallStatus === 'STARTING' ? '构建成功，自身更新任务已受理' : '全链路发布成功', '构建号: ' + (bld.buildId || ''));
         pipeDz.clear();
         await loadProjectAll();
       } catch (err) {
@@ -552,8 +572,10 @@
         });
         state.runtimeStatus = status;
         renderRuntimeTable();
-        resEl.innerHTML = '<div class="text-success">部署完成！整体状态: ' + ui.escapeHtml(status.overallStatus) + '</div>';
-        ui.toast('success', '部署成功', '构建号: ' + (status.deployedBuildId || ''));
+        resEl.innerHTML = status.overallStatus === 'STARTING'
+          ? '<div class="secondary">更新任务已受理！整体状态: STARTING，请在上方“部署记录与进度”查看最终结果。</div>'
+          : '<div class="text-success">部署完成！整体状态: ' + ui.escapeHtml(status.overallStatus) + '</div>';
+        ui.toast(status.overallStatus === 'STARTING' ? 'info' : 'success', status.overallStatus === 'STARTING' ? '更新任务已受理，请查看部署记录' : '部署成功', '构建号: ' + (status.deployedBuildId || ''));
         await loadProjectAll();
       } catch (err) {
         resEl.innerHTML = '<div class="text-danger" style="white-space:pre-wrap;">' + ui.escapeHtml(err.message) + '</div>';
@@ -705,7 +727,9 @@
                 });
                 state.runtimeStatus = status;
                 ui.closeModal();
-                ui.toast('success', '回滚/部署成功', '当前已部署: ' + buildId);
+                ui.toast(status.overallStatus === 'STARTING' ? 'info' : 'success',
+                  status.overallStatus === 'STARTING' ? '更新任务已受理' : '回滚/部署成功',
+                  status.overallStatus === 'STARTING' ? ('目标构建: ' + buildId + '，请在部署记录查看进度') : ('当前已部署: ' + buildId));
                 await loadProjectAll();
                 activateTab('runtime');
                 renderRuntimeTable();
@@ -752,6 +776,7 @@
         return;
       }
 
+      const selfUpdate = Boolean(state.project && state.project.consoleSelfUpdate);
       tbody.innerHTML = nodes.map((n) =>
         '<tr>' +
         '  <td>' +
@@ -775,7 +800,7 @@
         '  <td>' +
         '    <div class="toolbar-group">' +
         '      <button type="button" class="btn btn-xs act-node-restart" data-sid="' + ui.escapeHtml(n.serverId) + '">重启</button>' +
-        '      <button type="button" class="btn btn-xs btn-outline-danger act-node-stop" data-sid="' + ui.escapeHtml(n.serverId) + '">停止</button>' +
+        '      <button type="button" class="btn btn-xs btn-outline-danger act-node-stop" data-sid="' + ui.escapeHtml(n.serverId) + '"' + (selfUpdate ? ' disabled title="控制台自身更新项目禁止在控制台内停机，请在维护窗口通过主机插件 CLI 操作"' : '') + '>停止</button>' +
         '      <button type="button" class="btn btn-xs act-node-logs" data-sid="' + ui.escapeHtml(n.serverId) + '">日志</button>' +
         '    </div>' +
         '  </td>' +
@@ -810,7 +835,9 @@
         const status = await api.restart(state.projectId, serverId || undefined);
         state.runtimeStatus = status;
         renderRuntimeTable();
-        ui.toast('success', '远程重启完成', target + ' 当前状态: ' + status.overallStatus);
+        ui.toast(status.overallStatus === 'STARTING' ? 'info' : 'success',
+          status.overallStatus === 'STARTING' ? '更新任务已受理' : '远程重启完成',
+          target + ' 当前状态: ' + status.overallStatus);
         await loadProjectAll();
       } catch (err) {
         ui.toast('error', '远程重启失败', err.message);

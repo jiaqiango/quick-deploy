@@ -32,6 +32,9 @@ public class ProjectRequest {
     private String healthCheckUrl;
     private DeploymentMode deploymentMode = DeploymentMode.RESTART;
     private String readinessPath;
+    private boolean consoleSelfUpdate;
+    public boolean isConsoleSelfUpdate() { return consoleSelfUpdate; }
+    public void setConsoleSelfUpdate(boolean value) { consoleSelfUpdate = value; }
 
     public DeploymentMode getDeploymentMode() { return deploymentMode == null ? DeploymentMode.RESTART : deploymentMode; }
     public void setDeploymentMode(DeploymentMode deploymentMode) { this.deploymentMode = deploymentMode; }

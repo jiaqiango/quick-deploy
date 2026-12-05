@@ -82,7 +82,7 @@ curl http://127.0.0.1:9090/api/projects/order-service/deployments
 curl http://127.0.0.1:9090/api/projects/order-service/deployments/DEPLOYMENT_ID
 ```
 
-历史配置缺省为 `RESTART`，继续采用下文原有重启流程；不会因为升级控制台自动改变线上入口。插件模式不执行原有 `customRestartCommand` / `customStopCommand`。插件自身升级、Quick-Deploy 自更新、WebSocket/无限长连接和主机故障高可用不属于本轮不停机保证，普通 HTTP 和网页发布是验收范围。
+历史配置缺省为 `RESTART`，继续采用下文原有重启流程；不会因为升级控制台自动改变线上入口。插件模式不执行原有 `customRestartCommand` / `customStopCommand`。插件自身升级、WebSocket/无限长连接和主机故障高可用不属于本轮不停机保证，普通 HTTP 和网页发布是验收范围。
 
 ---
 
@@ -479,75 +479,29 @@ Oracle 连接测试和默认查询使用 `SELECT 1 FROM DUAL`，每次操作先�
 
 ---
 
-## 七、Quick-Deploy 自更新（本机部署自己）
+## 七、Quick-Deploy 控制台自身不停机更新
 
-用 Quick-Deploy 编译并发布 **它自己**：源码上传 → 本机 Maven 打包 → 产物落到本机 `releases/{buildId}/` → 交接脚本停旧起新。服务端零改动，靠「LOCAL 节点 + `customRestartCommand` + 交接脚本」实现，脚本与示例配置在 [`self-update/`](self-update/)。
+控制台使用独立插件持有固定入口，项目配置需设置 `consoleSelfUpdate: true`、`deploymentMode: "REMOTE_PLUGIN"`，并且仅配置一个 `LOCAL` Java 节点。示例见 `self-update/project-config.example.json`。
 
-### 1. 为什么不能用默认托管模式
+首次从旧版 `start.sh/java -jar` 接入，需要安排一次迁移窗口：
 
-默认托管模式会先停旧进程再起新进程，部署自己时这两步都会出事：
-
-- 停机脚本的自保护只排除 `$$` 与 `$PPID`，而 Quick-Deploy 的 JVM 是脚本的祖父进程，会被直接杀掉，本次部署的 HTTP 响应也发不回来；
-- 老进程没退干净就起新的，`--server.port` 绑定失败，新进程秒退，服务彻底下线。
-
-配了 `customRestartCommand` 后服务端**不再执行内置停旧/起新**，只跑你的命令，因此把「停旧起新」交给一个脱离进程树的交接脚本即可。
-
-### 2. 部署步骤
+1. 构建并解压完整发行包，保留原有 `workspaces` 和外部配置；修改示例中的部署目录、绝对工作区路径、Java 路径和入口端口。原有 token、Maven settings 等启动参数应写入配置的 `appArgs`。
+2. 使用原来的 `start.sh stop` 停止旧控制台，确认入口端口空闲。该步骤仅用于首次迁移。
+3. 运行下面的命令，由独立插件启动第一份受管控制台。
 
 ```bash
-mkdir -p /opt/apps/quick-deploy/logs
-cp target/quick-deploy-1.0.0.jar /opt/apps/quick-deploy/
-cp self-update/handover.sh /opt/apps/quick-deploy/
+cd /opt/apps/quick-deploy
+bash self-update/start-console.sh \
+  /opt/apps/quick-deploy/self-update/project-config.example.json \
+  /opt/apps/quick-deploy/quick-deploy-1.0.0.jar
 ```
 
-注册项目（完整示例见 [`self-update/project-config.example.json`](self-update/project-config.example.json)，把 `remoteDeployDir` 换成实际目录；内网离线编译机把 `offlineBuild` 设为 `true` 并确保本地 Maven 仓库已就绪）：
+默认插件目录为运行账号的 `~/.quick-deploy/remote-plugin`；如需自定义插件目录，可在项目 JSON 的 `appArgs` 中配置 `--quick-deploy.remote-plugin-home=/绝对路径`（`start-console.sh` 会自动读取该参数，也可在执行 `start-console.sh` 时通过 `QUICK_DEPLOY_PLUGIN_HOME` 或 `--quick-deploy.remote-plugin-home=...` 传入）。路径须为绝对路径且不超过 87 字节（Unix Domain Socket 限制）；若控制台已在运行，修改插件目录需在维护窗口先停止旧插件再重新执行 `start-console.sh`。之后通过固定入口（示例 `http://服务器IP:9090`）进入控制台，导入同一份项目 JSON。
 
-```bash
-curl -X POST http://127.0.0.1:9090/api/projects -H "Content-Type: application/json" -H "X-Deploy-Token: your-token" -d @self-update/project-config.example.json
-```
+后续通过这个项目的上传、构建、发布或 pipeline 更新控制台，**不再使用 `start.sh restart` 或旧 `handover.sh`**。自身更新接口返回 `STARTING` 和部署编号，表示任务已受理；在部署记录中查询最终结果。
 
-之后每次自更新就是普通发布，源码 zip 里放 `pom.xml` 与 `src/`：
+新控制台启动期间只提供静态页面与内部就绪检查，不执行 API 或定时扫描。插件先在切流前观察候选健康，再暂停旧实例的定时扫描、切换入口、等待旧实例请求及排队/运行中的异步构建结束，随后激活新控制台并停止旧实例。新实例的 API 请求在交接期间等待激活；若旧任务较长，接口响应也会等待，旧任务不会因超过普通排空超时被强杀。启动失败时旧实例继续服务。
 
-```bash
-curl -X POST http://127.0.0.1:9090/api/projects/quick-deploy/pipeline -H "X-Deploy-Token: your-token" -F "file=@quick-deploy-src.zip"
-```
+控制台自身更新沿用原实例的绝对工作区路径、API token 和插件位置。旧任务完成后，新实例从同一工作区读取构建及部署记录。业务项目以 LOCAL 节点运行的其他进程不会因控制台退出被按目录批量停止。
 
-接口会在几秒内返回（此时还是旧进程），随后交接脚本停旧起新。观察进度：
-
-```bash
-tail -f /opt/apps/quick-deploy/logs/self-update.log
-```
-
-`run/self-update.last` 记录结果：`OK|构建号|新PID|时间`、`ROLLED_BACK|回滚到的构建号|PID|时间` 或 `FAILED_*`。
-
-### 3. 关键约束
-
-- **`customRestartCommand` 外层的 `( ... & )` 不能省**。服务端拼的是 `cd '{deployDir}' && {你的命令}`，若命令直接以 `&` 结尾，整个 `cd && setsid ...` AND 列表会被一起后台化，那个子 shell 仍持有服务端的 stdout 管道并等待交接结束，本次部署的 HTTP 响应就发不回来（随后进程被交接脚本停掉，客户端只看到连接中断）。写成 `( setsid nohup bash handover.sh </dev/null >> log 2>&1 & )` 或 `{ ... & }` 才会立刻返回。
-- **必须 `setsid` 脱离进程树**。若 Quick-Deploy 由 systemd 托管，默认 `KillMode=control-group` 会连带杀掉同一 cgroup 里的子进程，`setsid` 不足以逃逸；改用 `systemd-run --on-active=3s --unit=qd-self-restart systemctl restart quick-deploy`，或把 unit 设为 `KillMode=process`。
-- **新实例沿用旧进程的真实启动参数**（JVM 参数、`--server.port`、`--quick-deploy.*` 等从旧进程命令行读取），所以端口、workspace、token 不会因为自更新而丢失；项目里的 `jvmOpts` / `appArgs` 在自定义命令模式下不参与启动，需要固定覆盖时写 `self-update.env`。
-- **回滚版本取自旧进程命令行，不是 `current.build`**：自定义命令模式下服务端在命令返回后立刻把 `current.build` 写成了新构建号，此刻它已经不代表正在运行的版本。
-- 首次接管时服务可能是手工 `java -jar` 起的、没有 `run/app.pid`，脚本会按部署目录反查 java 进程（只认 java 可执行文件，不会误伤命令行里提到该目录的 shell）。
-
-### 4. 可选覆盖
-
-在 `{remoteDeployDir}/self-update.env` 里写 shell 变量即可覆盖默认值：
-
-| 变量 | 默认 | 说明 |
-| --- | --- | --- |
-| `JAVA_BIN` | `java` | java 可执行文件路径 |
-| `JVM_OPTS` / `APP_ARGS` | 沿用旧进程 | 固定覆盖启动参数 |
-| `SERVER_PORT` | 从 `APP_ARGS` 解析，退回 `9090` | 健康探测端口 |
-| `HANDOVER_DELAY` | `3` | 停旧前等待秒数，留给 HTTP 响应返回 |
-| `STOP_TIMEOUT` | `20` | 优雅停机等待秒数，超时 `kill -9` |
-| `HEALTH_TIMEOUT` | `60` | 新实例健康探测最长秒数，超时即回滚 |
-
-健康探测不依赖 actuator：只要端口能回 HTTP 状态码（200/401 皆算）就视为就绪。新版本起不来或探测超时会自动回滚到上一个版本并写回 `current.build`；连回滚都失败时日志标记 `[FATAL]`，需要人工介入。
-
-### 5. 本机节点的状态与停机语义
-
-状态/停机脚本原本会排除父进程（`$PPID`），用于避免误伤 SSH 侧的包装进程。但本机节点的父进程就是 Quick-Deploy 自己，自更新场景下被监控的应用正是它，排除会导致 `/status` 误判为 `STOPPED` 并退化到 `ps` 兜底扫描。现在 **`nodeType = LOCAL` 时不再排除父进程**（`$$` 自身排除保留），远程 SSH 节点行为不变：
-
-- `/status` 能正确报出自身 PID、运行时长与启动命令行；
-- 相应地，对本机节点调用 `/stop`（未配 `customStopCommand`）现在会真的停掉 Quick-Deploy 自己，HTTP 响应会随进程退出而中断——这是预期行为，需要重启请走自更新或外部守护。此时停机脚本自身也会随进程一起被中断，`run/app.pid` 可能残留失效内容，不影响后续状态判断（脚本会先校验 PID 是否存活）。
-
-残留限制：`run/app.pid` 缺失或失效时仍会走 `ps` 兜底扫描，它按 `{deployDir}/releases/` 匹配命令行，理论上可能命中命令行里恰好提到该路径的其他 shell。正常自更新流程会写好 `app.pid`，不会走到兜底；判断实际运行版本也可以直接看 `run/app.pid`、`run/current.build` 与 `run/self-update.last`。
+插件升级与插件进程本身故障仍需要维护窗口；本次控制台更新不能同时重启插件。若已安装旧版插件，首次接入前需在迁移窗口停止旧插件并安装本发行包的插件，确认没有正在进行的发布任务。

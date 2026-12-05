@@ -5,6 +5,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "quick-deploy")
 public class DeployProperties {
 
+    private String handoverSecret = "";
+    public String getHandoverSecret() { return handoverSecret; }
+    public void setHandoverSecret(String value) { handoverSecret = value; }
     private String workspaceRoot = "./workspaces";
     private String apiToken = "";
     private String defaultMavenBin = "mvn";

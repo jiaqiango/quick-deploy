@@ -113,6 +113,19 @@ public final class RemotePluginDeploymentPlugin implements DeploymentPlugin {
         try (NodeClient node = open(server)) {
             String home = home(node);
             String jar = requireInstalled(node, server, home);
+            var launchArgs = CommandUtils.parseSafeArgs(appArgs);
+            if (project.isConsoleSelfUpdate()) {
+                String requestedHome = extractSpringOption(launchArgs, "quick-deploy.remote-plugin-home");
+                if (requestedHome != null && !requestedHome.isBlank()) {
+                    String normalizedRequested = normalizeValidatedPluginHome(requestedHome);
+                    if (!normalizedRequested.equals(home)) {
+                        throw new BusinessException(400, "Cannot change quick-deploy.remote-plugin-home during online self-update (current plugin home: "
+                                + home + ", requested: " + normalizedRequested
+                                + "). Stop the old plugin in a maintenance window and re-run self-update/start-console.sh.");
+                    }
+                }
+                launchArgs = buildConsoleLaunchArgs(launchArgs, properties);
+            }
             String uploadDir = SshRemoteClient.normalizeRemotePath(server.getRemoteDeployDir())
                     + "/.quickdeploy/uploads/" + record.deploymentId;
             String fileName = project.getBuildTool() == BuildTool.STATIC ? "dist.zip" : "application.jar";
@@ -123,19 +136,26 @@ public final class RemotePluginDeploymentPlugin implements DeploymentPlugin {
             request.put("artifactPath", uploadDir + "/" + fileName);
             request.put("artifactSha256", ZipUtils.sha256Hex(artifact));
             request.put("deployDir", SshRemoteClient.normalizeRemotePath(server.getRemoteDeployDir()));
+            request.put("consoleSelfUpdate", project.isConsoleSelfUpdate());
             request.put("kind", project.getBuildTool() == BuildTool.STATIC ? "STATIC" : "JAVA");
             request.put("entryPort", server.getEntryPort());
             request.put("trustedProxyAddresses", server.getTrustedProxyAddresses());
             request.put("javaBin", server.getRemoteJavaBin());
             request.put("jvmArgs", CommandUtils.parseSafeArgs(jvmOpts));
-            request.put("appArgs", CommandUtils.parseSafeArgs(appArgs));
-            request.put("readinessPath", project.getReadinessPath());
+            request.put("appArgs", launchArgs);
+            request.put("readinessPath", project.isConsoleSelfUpdate() ? "/internal/self-update/ready" : project.getReadinessPath());
             request.put("startupTimeoutSeconds", properties.getPluginStartupTimeoutSeconds());
             request.put("observationSeconds", properties.getPluginObservationSeconds());
             request.put("drainTimeoutSeconds", properties.getPluginDrainTimeoutSeconds());
             request.put("stopTimeoutSeconds", properties.getStopTimeoutSeconds());
             submitAttempted = true;
             update(record, invoke(node, server, home, jar, request));
+            if (project.isConsoleSelfUpdate()) {
+                return new NodeRuntimeStatus(server.getServerId(), server.getHost(), server.getPort(),
+                        AppStatus.STARTING, null, null, null, null, null, null,
+                        "Self-update accepted; query deploymentId=" + record.deploymentId, LocalDateTime.now(),
+                        record.deploymentId, record.phase, false, server.getEntryPort());
+            }
             long seconds = properties.getPluginStartupTimeoutSeconds() + properties.getPluginObservationSeconds()
                     + properties.getPluginDrainTimeoutSeconds() + properties.getStopTimeoutSeconds() * 2 + 60;
             long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(Math.max(30, seconds));
@@ -238,11 +258,7 @@ public final class RemotePluginDeploymentPlugin implements DeploymentPlugin {
 
     private String home(NodeClient node) {
         if (properties.getRemotePluginHome() != null && !properties.getRemotePluginHome().isBlank()) {
-            String configured = properties.getRemotePluginHome();
-            if (!configured.startsWith("/") || configured.contains("\n") || configured.contains("/../") || configured.endsWith("/..")) {
-                throw new BusinessException(400, "quick-deploy.remote-plugin-home must be an absolute dedicated directory");
-            }
-            return SshRemoteClient.normalizeRemotePath(configured);
+            return normalizeValidatedPluginHome(properties.getRemotePluginHome());
         }
         var result = node.exec("printf '%s' \"$HOME\"", properties.getSshCommandTimeoutSeconds());
         requireSuccess(result, "Cannot resolve remote user home");
@@ -320,6 +336,67 @@ public final class RemotePluginDeploymentPlugin implements DeploymentPlugin {
         result.put("pluginHome", home);
         result.put("message", message);
         return result;
+    }
+
+    static List<String> buildConsoleLaunchArgs(List<String> baseArgs, DeployProperties properties) {
+        List<String> result = new ArrayList<>(baseArgs == null ? List.of() : baseArgs);
+        stripSpringOption(result, "quick-deploy.workspace-root");
+        stripSpringOption(result, "quick-deploy.remote-plugin-jar");
+        stripSpringOption(result, "quick-deploy.remote-plugin-home");
+        stripSpringOption(result, "quick-deploy.handover-secret");
+        result.add("--quick-deploy.workspace-root=" + Path.of(properties.getWorkspaceRoot()).toAbsolutePath().normalize());
+        result.add("--quick-deploy.remote-plugin-jar=" + Path.of(properties.getRemotePluginJar()).toAbsolutePath().normalize());
+        if (properties.getRemotePluginHome() != null && !properties.getRemotePluginHome().isBlank()) {
+            result.add("--quick-deploy.remote-plugin-home="
+                    + SshRemoteClient.normalizeRemotePath(properties.getRemotePluginHome().trim()));
+        }
+        if (properties.getApiToken() != null && !properties.getApiToken().isBlank()) {
+            stripSpringOption(result, "quick-deploy.api-token");
+            result.add("--quick-deploy.api-token=" + properties.getApiToken());
+        }
+        return result;
+    }
+
+    private static String normalizeValidatedPluginHome(String raw) {
+        String configured = raw.trim();
+        if (!configured.startsWith("/") || configured.contains("\n") || configured.contains("/../") || configured.endsWith("/..")) {
+            throw new BusinessException(400, "quick-deploy.remote-plugin-home must be an absolute dedicated directory");
+        }
+        return SshRemoteClient.normalizeRemotePath(configured);
+    }
+
+    static String extractSpringOption(List<String> args, String propertyName) {
+        if (args == null) return null;
+        String prefix = "--" + propertyName;
+        String value = null;
+        for (int i = 0; i < args.size(); i++) {
+            String arg = args.get(i);
+            if (arg.equals(prefix)) {
+                if (i + 1 < args.size() && !args.get(i + 1).startsWith("--")) {
+                    value = args.get(++i);
+                }
+            } else if (arg.startsWith(prefix + "=")) {
+                value = arg.substring(prefix.length() + 1);
+            }
+        }
+        return value;
+    }
+
+    private static void stripSpringOption(List<String> args, String propertyName) {
+        String prefix = "--" + propertyName;
+        for (int i = 0; i < args.size();) {
+            String arg = args.get(i);
+            if (arg.equals(prefix)) {
+                args.remove(i);
+                if (i < args.size() && !args.get(i).startsWith("--")) {
+                    args.remove(i);
+                }
+            } else if (arg.startsWith(prefix + "=")) {
+                args.remove(i);
+            } else {
+                i++;
+            }
+        }
     }
 
     private static String nullable(JsonNode value, String field) {

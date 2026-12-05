@@ -138,6 +138,262 @@ class DeploymentEngineTest {
     }
 
     @Test
+    void consoleSelfUpdateZeroDowntimeHandoverWaitsForBackgroundWorkAndBlocksInternalRoutes() throws Exception {
+        engine = new DeploymentEngine(temporary.resolve("home"));
+        int port = unusedPort();
+        Path app = executableJar();
+        Protocol.Request first = consoleRequest(app, "b1", "one", port);
+        Path bgDone = temporary.resolve("v1-bg-done");
+        first.appArgs.add("--bg-done-file=" + bgDone);
+        first.observationSeconds = 1;
+        first.drainTimeoutSeconds = 1;
+        assertTrue(waitFor((Protocol.Deployment) engine.handle(first)).success);
+        long v1Pid = status().pid();
+        childPids.add(v1Pid);
+
+        // Internal handover routes must never be exposed on the public entry port.
+        for (String internalPath : List.of("/internal/self-update/ready", "//internal/self-update/ready",
+                "/a/../internal/self-update/pause", "/internal/self-update;v=1/ready")) {
+            assertEquals(404, get(port, internalPath).statusCode(), "Expected 404 for " + internalPath);
+        }
+        var postInternal = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/internal/self-update/activate"))
+                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(404, postInternal.statusCode());
+
+        // Start a background task on v1 that outlives drainTimeoutSeconds (1s).
+        assertEquals("one:bg-started", get(port, "/api/bg?ms=2200").body());
+
+        AtomicBoolean sampling = new AtomicBoolean(true);
+        List<String> failures = new CopyOnWriteArrayList<>();
+        java.util.Set<String> versions = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        java.util.concurrent.atomic.LongAdder samples = new java.util.concurrent.atomic.LongAdder();
+        CompletableFuture<Void> requests = CompletableFuture.allOf(java.util.stream.IntStream.range(0, 4)
+                .mapToObj(i -> CompletableFuture.runAsync(() -> {
+                    String path = (i % 2 == 0) ? "/" : "/api/ping";
+                    while (sampling.get()) {
+                        try {
+                            var response = get(port, path);
+                            samples.increment();
+                            if (response.statusCode() != 200) failures.add(path + " HTTP " + response.statusCode());
+                            else versions.add(response.body());
+                            Thread.sleep(5);
+                        } catch (Exception e) { failures.add(path + " " + e); }
+                    }
+                })).toArray(CompletableFuture[]::new));
+        Path v2Activated = temporary.resolve("v2-activated");
+        try {
+            Protocol.Request second = consoleRequest(app, "b2", "two", port);
+            second.appArgs.add("--activated-file=" + v2Activated);
+            second.observationSeconds = 1;
+            second.drainTimeoutSeconds = 1;
+            Protocol.Deployment published = waitFor((Protocol.Deployment) engine.handle(second));
+            assertTrue(published.success, published.message);
+            childPids.add(status().pid());
+            assertEquals("b2", status().buildId());
+            assertFalse(status().pendingCleanup());
+            assertEquals("two", get(port, "/api/ping").body());
+        } finally {
+            sampling.set(false);
+            requests.get(5, java.util.concurrent.TimeUnit.SECONDS);
+        }
+        assertTrue(failures.isEmpty(), failures.toString());
+        assertTrue(versions.contains("one"));
+        assertTrue(versions.contains("two"));
+        assertTrue(samples.sum() > 50);
+        assertTrue(Files.exists(bgDone));
+        assertTrue(Files.exists(v2Activated));
+        long bgFinishedNanos = Long.parseLong(Files.readString(bgDone).split(":")[1]);
+        long v2ActivatedNanos = Long.parseLong(Files.readString(v2Activated).split(":")[1]);
+        assertTrue(v2ActivatedNanos >= bgFinishedNanos, "Candidate must not activate before old background jobs finish");
+        assertFalse(ProcessHandle.of(v1Pid).map(ProcessHandle::isAlive).orElse(false));
+    }
+
+    @Test
+    void consoleSelfUpdateRollsBackAndAbortsWaitingApiRequestsOnFailure() throws Exception {
+        engine = new DeploymentEngine(temporary.resolve("home"));
+        int port = unusedPort();
+        Path app = executableJar();
+        Protocol.Request first = consoleRequest(app, "b1", "one", port);
+        assertTrue(waitFor((Protocol.Deployment) engine.handle(first)).success);
+        long v1Pid = status().pid();
+        childPids.add(v1Pid);
+
+        // Candidate fails readiness check before traffic cutover.
+        Protocol.Request badReady = consoleRequest(app, "b2", "bad", port);
+        badReady.appArgs.add("--fail-health=true");
+        badReady.startupTimeoutSeconds = 2;
+        Protocol.Deployment failedReady = waitFor((Protocol.Deployment) engine.handle(badReady));
+        assertFalse(failedReady.success);
+        assertEquals("one", get(port, "/api/ping").body());
+        assertFalse(status().pendingCleanup());
+
+        // Candidate passes readiness & observation, cuts traffic, then fails activation while /api/* requests wait.
+        assertEquals("one:bg-started", get(port, "/api/bg?ms=800").body());
+        Protocol.Request badActivate = consoleRequest(app, "b3", "bad-act", port);
+        badActivate.appArgs.add("--fail-activate=true");
+        badActivate.observationSeconds = 1;
+        badActivate.drainTimeoutSeconds = 15;
+        Protocol.Deployment actSubmission = (Protocol.Deployment) engine.handle(badActivate);
+
+        // Wait until traffic switches to b3 (or deployment finishes), firing concurrent /api/ping calls.
+        List<CompletableFuture<Integer>> apiResponses = new ArrayList<>();
+        long waitCutover = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (System.nanoTime() < waitCutover) {
+            Protocol.Deployment cur = (Protocol.Deployment) engine.handle(query(actSubmission.deploymentId));
+            if ("SWITCHING".equals(cur.phase) || "DRAINING".equals(cur.phase)) {
+                for (int i = 0; i < 4; i++) {
+                    apiResponses.add(http.sendAsync(
+                            HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/ping"))
+                                    .timeout(Duration.ofSeconds(4)).GET().build(),
+                            HttpResponse.BodyHandlers.discarding()).thenApply(HttpResponse::statusCode));
+                }
+                break;
+            }
+            if (cur.terminal) break;
+            Thread.sleep(20);
+        }
+
+        long startWait = System.nanoTime();
+        Protocol.Deployment rolledBack = waitFor(actSubmission);
+        long elapsedMs = Duration.ofNanos(System.nanoTime() - startWait).toMillis();
+        assertFalse(rolledBack.success);
+        assertEquals("ROLLED_BACK", rolledBack.phase);
+        assertTrue(elapsedMs < 8000, "Rollback must abort warming candidate instead of waiting full drainTimeoutSeconds: " + elapsedMs + "ms");
+        for (var future : apiResponses) {
+            int code = future.get(3, java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(code == 503 || code == 200, "Unexpected status during rollback: " + code);
+        }
+        assertEquals("b1", status().buildId());
+        assertFalse(status().pendingCleanup());
+        assertEquals("one", get(port, "/api/ping").body());
+        assertEquals(v1Pid, status().pid());
+    }
+
+    @Test
+    void consoleSelfUpdateActivatesCandidateIfOldConsoleExitsDuringDrain() throws Exception {
+        engine = new DeploymentEngine(temporary.resolve("home"));
+        int port = unusedPort();
+        Path app = executableJar();
+        Protocol.Request first = consoleRequest(app, "b1", "one", port);
+        assertTrue(waitFor((Protocol.Deployment) engine.handle(first)).success);
+        long v1Pid = status().pid();
+        childPids.add(v1Pid);
+        assertEquals("one:bg-started", get(port, "/api/bg?ms=8000").body());
+
+        Protocol.Request second = consoleRequest(app, "b2", "two", port);
+        Protocol.Deployment submission = (Protocol.Deployment) engine.handle(second);
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (System.nanoTime() < deadline) {
+            Protocol.Deployment cur = (Protocol.Deployment) engine.handle(query(submission.deploymentId));
+            if ("DRAINING".equals(cur.phase)) {
+                ProcessHandle.of(v1Pid).ifPresent(ProcessHandle::destroyForcibly);
+                break;
+            }
+            if (cur.terminal) break;
+            Thread.sleep(20);
+        }
+        Protocol.Deployment finished = waitFor(submission);
+        assertTrue(finished.success, finished.message);
+        childPids.add(status().pid());
+        assertEquals("two", get(port, "/api/ping").body());
+    }
+
+    @Test
+    void consoleSelfUpdateSupportsDaemonRestartRecoveryAndStop() throws Exception {
+        Path home = temporary.resolve("home");
+        engine = new DeploymentEngine(home);
+        int port = unusedPort();
+        Path app = executableJar();
+        Protocol.Request first = consoleRequest(app, "b1", "one", port);
+        assertTrue(waitFor((Protocol.Deployment) engine.handle(first)).success);
+        long v1Pid = status().pid();
+        childPids.add(v1Pid);
+        assertEquals("one:bg-started", get(port, "/api/bg?ms=1200").body());
+
+        Protocol.Request second = consoleRequest(app, "b2", "two", port);
+        second.observationSeconds = 1;
+        Protocol.Deployment submission = (Protocol.Deployment) engine.handle(second);
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (System.nanoTime() < deadline) {
+            Protocol.Deployment cur = (Protocol.Deployment) engine.handle(query(submission.deploymentId));
+            if ("DRAINING".equals(cur.phase)) break;
+            if (cur.terminal) break;
+            Thread.sleep(20);
+        }
+        // Simulate plugin daemon restart while v2 is active/warming and v1 is retiring.
+        engine.close();
+        engine = new DeploymentEngine(home);
+        long waitRecovery = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (System.nanoTime() < waitRecovery && status().pendingCleanup()) Thread.sleep(50);
+        assertFalse(status().pendingCleanup());
+        assertEquals("b2", status().buildId());
+        long v2Pid = status().pid();
+        childPids.add(v2Pid);
+        assertEquals("two", get(port, "/api/ping").body());
+        assertFalse(ProcessHandle.of(v1Pid).map(ProcessHandle::isAlive).orElse(false));
+
+        Protocol.Request stop = new Protocol.Request();
+        stop.action = "stop";
+        stop.projectKey = "test-app";
+        stop.drainTimeoutSeconds = 2;
+        stop.stopTimeoutSeconds = 2;
+        Protocol.Status stopped = (Protocol.Status) engine.handle(stop);
+        assertFalse(stopped.running());
+        assertFalse(stopped.pendingCleanup());
+        assertFalse(ProcessHandle.of(v2Pid).map(ProcessHandle::isAlive).orElse(false));
+    }
+
+    @Test
+    void consoleSelfUpdateValidationAndSecretHandling() throws Exception {
+        engine = new DeploymentEngine(temporary.resolve("home"));
+        int port = unusedPort();
+        Path app = executableJar();
+
+        Protocol.Request wrongReadiness = consoleRequest(app, "b1", "one", port);
+        wrongReadiness.readinessPath = "/health";
+        assertThrows(IllegalArgumentException.class, () -> engine.handle(wrongReadiness));
+
+        Protocol.Request staticConsole = consoleRequest(app, "b1", "one", port);
+        staticConsole.kind = "STATIC";
+        assertThrows(IllegalArgumentException.class, () -> engine.handle(staticConsole));
+
+        assertTrue(waitFor((Protocol.Deployment) engine.handle(consoleRequest(app, "b1", "one", port))).success);
+        childPids.add(status().pid());
+
+        // Cannot flip consoleSelfUpdate=false on a managed console project.
+        Protocol.Request flip = request(app, "b2", "two", port);
+        flip.consoleSelfUpdate = false;
+        assertThrows(IllegalArgumentException.class, () -> engine.handle(flip));
+
+        // Command line never carries handover secret and strips user-supplied overrides.
+        Protocol.Request cmdReq = consoleRequest(app, "b2", "two", port);
+        cmdReq.jvmArgs = List.of("-Xmx64m", "-Dquick-deploy.handover-secret=leaked-jvm");
+        cmdReq.appArgs = List.of("--quick-deploy.handover-secret=leaked-1", "--quick-deploy.handover-secret", "leaked-2", "--keep=yes");
+        Protocol.Instance inst = new Protocol.Instance();
+        inst.port = 19090;
+        inst.handoverSecret = "real-secret";
+        List<String> cmd = DeploymentEngine.command(cmdReq, inst, Path.of("/tmp/console.jar"));
+        assertTrue(cmd.contains("--keep=yes"));
+        assertTrue(cmd.stream().noneMatch(a -> a.contains("handover-secret") || a.contains("leaked") || a.contains("real-secret")));
+    }
+
+    private Protocol.Request consoleRequest(Path app, String build, String label, int port) throws Exception {
+        Protocol.Request request = request(app, build, label, port);
+        request.consoleSelfUpdate = true;
+        request.readinessPath = "/internal/self-update/ready";
+        request.observationSeconds = 0;
+        return request;
+    }
+
+    private Protocol.Request query(String deploymentId) {
+        Protocol.Request request = new Protocol.Request();
+        request.action = "deployment";
+        request.deploymentId = deploymentId;
+        request.projectKey = "test-app";
+        return request;
+    }
+
+    @Test
     void managedSpringBootPropertiesAreInjectedExactlyOnce() {
         Protocol.Request request = new Protocol.Request();
         request.javaBin = "java";

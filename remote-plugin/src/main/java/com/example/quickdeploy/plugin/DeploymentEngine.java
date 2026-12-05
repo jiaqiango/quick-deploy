@@ -31,7 +31,8 @@ public final class DeploymentEngine implements AutoCloseable {
     private volatile boolean closing;
     private static final Set<String> MANAGED_PROPERTIES = Set.of(
             "server.port", "server.address", "server.ssl.enabled", "server.shutdown",
-            "server.forward-headers-strategy", "spring.lifecycle.timeout-per-shutdown-phase");
+            "server.forward-headers-strategy", "spring.lifecycle.timeout-per-shutdown-phase",
+            "quick-deploy.handover-secret");
 
     private static final class Route {
         final Instance instance;
@@ -93,6 +94,7 @@ public final class DeploymentEngine implements AutoCloseable {
             ProjectState state = new ProjectState();
             state.projectKey = request.projectKey; state.deployDir = request.deployDir;
             state.entryPort = request.entryPort; state.kind = request.kind;
+            state.consoleSelfUpdate = request.consoleSelfUpdate;
             state.trustedProxyAddresses = List.copyOf(request.trustedProxyAddresses);
             project = new Project(state);
             ensurePortAvailable(project);
@@ -105,6 +107,10 @@ public final class DeploymentEngine implements AutoCloseable {
             if (!project.state.deployDir.equals(request.deployDir) || project.state.entryPort != request.entryPort
                     || !project.state.kind.equals(request.kind))
                 throw new IllegalArgumentException("Changing a registered project's directory, kind or entry port requires a new project key");
+            boolean existingSelfUpdate = project.state.consoleSelfUpdate
+                    || (project.state.active != null && project.state.active.handoverSecret != null);
+            if (existingSelfUpdate != request.consoleSelfUpdate)
+                throw new IllegalArgumentException("Cannot change consoleSelfUpdate mode on an existing project key");
             cleanupRetired(project, request.stopTimeoutSeconds);
             if (!project.state.retired.isEmpty()) throw new IllegalStateException("Previous instance is still draining or could not stop; stop/reconcile it before another deployment");
             Deployment job = new Deployment();
@@ -131,6 +137,7 @@ public final class DeploymentEngine implements AutoCloseable {
         try {
             Path artifact = archive(request);
             Instance instance = new Instance();
+            if (request.consoleSelfUpdate) instance.handoverSecret = UUID.randomUUID().toString();
             instance.buildId = request.buildId; instance.kind = request.kind;
             instance.artifactPath = artifact.toString(); instance.artifactSha256 = request.artifactSha256;
             Path log = Path.of(request.deployDir).resolve("logs").resolve("plugin-" + request.deploymentId + ".log");
@@ -144,13 +151,22 @@ public final class DeploymentEngine implements AutoCloseable {
                 phase(project, job, "STARTING", "Starting candidate on an internal loopback port");
                 instance.port = availablePort();
                 List<String> command = command(request, instance, artifact);
-                Process process = new ProcessBuilder(command).directory(Path.of(request.deployDir).toFile())
-                        .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile())).start();
+                ProcessBuilder pb = new ProcessBuilder(command).directory(Path.of(request.deployDir).toFile())
+                        .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
+                if (request.consoleSelfUpdate) pb.environment().put("QUICK_DEPLOY_HANDOVER_SECRET", instance.handoverSecret);
+                else pb.environment().remove("QUICK_DEPLOY_HANDOVER_SECRET");
+                Process process = pb.start();
                 instance.pid = process.pid();
                 instance.startedAt = process.toHandle().info().startInstant().orElseThrow().toEpochMilli();
                 candidate = route(instance);
                 synchronized (project.routeLock) { project.state.candidate = instance; persist(project); }
                 waitReady(instance, request);
+            }
+            if (request.consoleSelfUpdate) {
+                phase(project, job, "OBSERVING", "Warming console before changing traffic");
+                observe(candidate.instance, request);
+                if (old != null && !consoleCommand(old.instance, "pause"))
+                    throw new IOException("Old console does not support safe handover; perform the documented initial migration");
             }
             phase(project, job, "READY", "Candidate passed readiness checks");
             synchronized (project.routeLock) {
@@ -172,14 +188,28 @@ public final class DeploymentEngine implements AutoCloseable {
                 project.route = candidate; switched = true;
             }
             phase(project, job, "SWITCHING", "New requests now use the candidate");
-            if ("JAVA".equals(request.kind)) {
+            if ("JAVA".equals(request.kind) && !request.consoleSelfUpdate) {
                 phase(project, job, "OBSERVING", "Checking candidate health after cutover");
                 observe(candidate.instance, request);
             }
+            if (request.consoleSelfUpdate) {
+                phase(project, job, "DRAINING", "Waiting for old console HTTP requests and queued/background jobs");
+                while (!closing && old != null && alive(old.instance)
+                        && (old.inFlight.get() != 0 || !consoleCommand(old.instance, "idle"))) {
+                    if (!alive(candidate.instance)) throw new IOException("Candidate console exited before activation");
+                    Thread.sleep(100);
+                }
+                if (closing) return;
+                if (!consoleCommand(candidate.instance, "activate")) throw new IOException("Cannot activate new console");
+            }
             verifiedCutover = true;
-            phase(project, job, "DRAINING", "Waiting for previous requests to complete");
+            if (!request.consoleSelfUpdate) {
+                phase(project, job, "DRAINING", "Waiting for previous requests to complete");
+                if (old != null) {
+                    waitDrained(old, request.drainTimeoutSeconds);
+                }
+            }
             if (old != null) {
-                waitDrained(old, request.drainTimeoutSeconds);
                 cleanupRetired(project, request.stopTimeoutSeconds);
             }
             complete(project, job, "SUCCEEDED", true, project.state.retired.isEmpty()
@@ -207,6 +237,8 @@ public final class DeploymentEngine implements AutoCloseable {
                 return;
             }
             try {
+                if (request.consoleSelfUpdate && old != null) consoleCommand(old.instance, "activate");
+                if (request.consoleSelfUpdate && candidate != null) consoleCommand(candidate.instance, "pause");
                 if (switched && old != null) {
                     synchronized (project.routeLock) {
                         project.state.active = old.instance;
@@ -263,6 +295,9 @@ public final class DeploymentEngine implements AutoCloseable {
 
     private void startListener(Project project) {
         HttpHandler handler = exchange -> {
+            if (isInternalSelfUpdatePath(exchange.getRequestPath())) {
+                exchange.setStatusCode(404); exchange.endExchange(); return;
+            }
             Route selected;
             synchronized (project.routeLock) {
                 String peer = exchange.getSourceAddress().getAddress().getHostAddress();
@@ -285,6 +320,27 @@ public final class DeploymentEngine implements AutoCloseable {
         project.server = Undertow.builder().setWorker(worker).setByteBufferPool(buffers)
                 .addHttpListener(project.state.entryPort, "0.0.0.0", handler).build();
         project.server.start();
+    }
+
+    static boolean isInternalSelfUpdatePath(String rawPath) {
+        if (rawPath == null) return false;
+        int query = rawPath.indexOf('?');
+        String path = query >= 0 ? rawPath.substring(0, query) : rawPath;
+        int fragment = path.indexOf('#');
+        if (fragment >= 0) path = path.substring(0, fragment);
+        Deque<String> segments = new ArrayDeque<>();
+        for (String part : path.split("/")) {
+            int semi = part.indexOf(';');
+            String clean = (semi >= 0 ? part.substring(0, semi) : part).trim();
+            if (clean.isEmpty() || ".".equals(clean)) continue;
+            if ("..".equals(clean)) {
+                if (!segments.isEmpty()) segments.removeLast();
+                continue;
+            }
+            segments.addLast(clean.toLowerCase(Locale.ROOT));
+        }
+        String normalized = "/" + String.join("/", segments);
+        return normalized.equals("/internal/self-update") || normalized.startsWith("/internal/self-update/");
     }
 
     private Status status(String key) {
@@ -316,10 +372,26 @@ public final class DeploymentEngine implements AutoCloseable {
                     project.state.active = null; project.state.phase = "STOPPING"; persist(project); project.route = null;
                 }
             }
-            if (old != null) waitDrained(old, Math.max(1, request.drainTimeoutSeconds));
+            if (old != null) {
+                if (old.instance.handoverSecret != null) {
+                    consoleCommand(old.instance, "pause");
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Math.max(1, request.drainTimeoutSeconds));
+                    while (System.nanoTime() < deadline
+                            && (old.inFlight.get() != 0 || (alive(old.instance) && !consoleCommand(old.instance, "idle")))) {
+                        Thread.sleep(50);
+                    }
+                } else {
+                    waitDrained(old, Math.max(1, request.drainTimeoutSeconds));
+                }
+            }
             // Explicit stop also authorizes recovery of identities left uncertain by a daemon restart.
+            List<Instance> retiredSnapshot;
             synchronized (project.routeLock) {
                 for (Instance retired : project.state.retired) retired.uncertain = false;
+                retiredSnapshot = List.copyOf(project.state.retired);
+            }
+            for (Instance retired : retiredSnapshot) {
+                if (retired.handoverSecret != null && alive(retired)) consoleCommand(retired, "pause");
             }
             cleanupRetired(project, request.stopTimeoutSeconds);
             synchronized (project.routeLock) {
@@ -340,6 +412,7 @@ public final class DeploymentEngine implements AutoCloseable {
             }
             if (instance.uncertain && alive(instance)) continue;
             if (route != null && route.inFlight.get() != 0) continue;
+            if (instance.handoverSecret != null && alive(instance) && !consoleCommand(instance, "idle")) continue;
             if (!"JAVA".equals(instance.kind) || stopInstance(instance, Math.max(1, timeout))) {
                 synchronized (project.routeLock) {
                     project.state.retired.remove(instance); project.retiredRoutes.remove(instance); persist(project);
@@ -386,6 +459,16 @@ public final class DeploymentEngine implements AutoCloseable {
             Thread.sleep(300);
         } while (System.nanoTime() < deadline);
         throw new IOException("Readiness check timed out; inspect " + instance.logPath);
+    }
+
+    private boolean consoleCommand(Instance instance, String action) {
+        if (instance.handoverSecret == null || !alive(instance)) return false;
+        try {
+            return http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + instance.port
+                    + "/internal/self-update/" + action)).header("X-Handover-Secret", instance.handoverSecret)
+                    .timeout(Duration.ofSeconds(3)).POST(HttpRequest.BodyPublishers.noBody()).build(),
+                    HttpResponse.BodyHandlers.discarding()).statusCode() == 200;
+        } catch (Exception failure) { return false; }
     }
 
     private boolean healthy(Instance instance, String path) {
@@ -441,7 +524,7 @@ public final class DeploymentEngine implements AutoCloseable {
         for (int i = 0; i < request.appArgs.size(); i++) {
             String arg = request.appArgs.get(i);
             String property = arg.startsWith("--") ? arg.substring(2).split("=", 2)[0] : "";
-            if (MANAGED_PROPERTIES.contains(property)) {
+            if (MANAGED_PROPERTIES.contains(property) || property.equals("quick-deploy.handover-secret")) {
                 if (!arg.contains("=") && i + 1 < request.appArgs.size()
                         && !request.appArgs.get(i + 1).startsWith("--")) i++;
                 continue;
@@ -478,6 +561,8 @@ public final class DeploymentEngine implements AutoCloseable {
     }
     private void validate(Request request) throws IOException {
         validId(request.projectKey); validId(request.deploymentId); validId(request.buildId);
+        if (request.consoleSelfUpdate && (!"JAVA".equals(request.kind) || !"/internal/self-update/ready".equals(request.readinessPath)))
+            throw new IllegalArgumentException("Console self-update requires JAVA and /internal/self-update/ready");
         if (!Set.of("JAVA", "STATIC").contains(request.kind)) throw new IllegalArgumentException("kind must be JAVA or STATIC");
         if (request.entryPort < 1 || request.entryPort > 65535) throw new IllegalArgumentException("entryPort must be 1..65535");
         Path dir = Path.of(Objects.requireNonNull(request.deployDir)).toAbsolutePath().normalize();
@@ -526,7 +611,33 @@ public final class DeploymentEngine implements AutoCloseable {
                     Deployment job = deployments.get(state.deploymentId);
                     if (job != null && "INTERRUPTED".equals(job.phase)) state.phase = "INTERRUPTED";
                 }
+                state.consoleSelfUpdate = state.consoleSelfUpdate || (state.active != null && state.active.handoverSecret != null);
                 ensurePortAvailable(project); startListener(project); projects.put(state.projectKey, project); persist(project);
+                if (state.active != null && state.active.handoverSecret != null && alive(state.active)) {
+                    project.busy = true;
+                    executor.submit(() -> {
+                        try {
+                            List<Instance> retiredSnapshot;
+                            synchronized (project.routeLock) { retiredSnapshot = List.copyOf(state.retired); }
+                            while (!closing && alive(state.active)) {
+                                boolean waiting = false;
+                                for (Instance retired : retiredSnapshot) {
+                                    if (alive(retired) && !consoleCommand(retired, "idle")) {
+                                        consoleCommand(retired, "pause");
+                                        waiting = true;
+                                    }
+                                }
+                                if (!waiting) break;
+                                Thread.sleep(100);
+                            }
+                            if (!closing && alive(state.active) && consoleCommand(state.active, "activate")) {
+                                synchronized (project.routeLock) { for (Instance retired : state.retired) retired.uncertain = false; }
+                                cleanupRetired(project, 15);
+                            }
+                        } catch (Exception failure) { System.err.println("Console recovery requires inspection: " + failure.getMessage()); }
+                        finally { synchronized (project) { project.busy = false; } }
+                    });
+                }
             }
         }
     }

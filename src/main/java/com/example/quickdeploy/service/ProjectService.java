@@ -36,6 +36,7 @@ public class ProjectService {
         validatePluginConfiguration(request);
         return workspaceRepository.updateProject(request.getProjectId(), config -> {
             config.setDeploymentMode(request.getDeploymentMode());
+            config.setConsoleSelfUpdate(request.isConsoleSelfUpdate());
             config.setReadinessPath(request.getReadinessPath());
             config.setName(request.getName());
             config.setBuildTool(request.getBuildTool() != null ? request.getBuildTool() : BuildTool.MAVEN);
@@ -66,6 +67,19 @@ public class ProjectService {
     }
 
     private void validatePluginConfiguration(ProjectRequest request) {
+        if (request.isConsoleSelfUpdate()) {
+            if (request.getDeploymentMode() != DeploymentMode.REMOTE_PLUGIN
+                    || request.getBuildTool() == BuildTool.STATIC || request.getRemoteServers().size() != 1
+                    || !request.getRemoteServers().get(0).isLocal()) {
+                throw new BusinessException(400, "Console self-update requires REMOTE_PLUGIN and one LOCAL Java node");
+            }
+            String path = request.getReadinessPath();
+            if (!StringUtils.hasText(path)) {
+                request.setReadinessPath("/internal/self-update/ready");
+            } else if (!"/internal/self-update/ready".equals(path)) {
+                throw new BusinessException(400, "Console self-update readinessPath must be /internal/self-update/ready");
+            }
+        }
         if (request.getDeploymentMode() != DeploymentMode.REMOTE_PLUGIN) return;
         if (request.getBuildTool() != BuildTool.STATIC) {
             String path = request.getReadinessPath();

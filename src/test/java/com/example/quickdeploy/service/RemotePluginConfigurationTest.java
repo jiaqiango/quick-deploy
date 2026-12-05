@@ -131,6 +131,94 @@ class RemotePluginConfigurationTest {
         } finally { executor.shutdownNow(); }
     }
 
+    @Test void consoleSelfUpdateRequiresRemotePluginOneLocalJavaNodeAndFixedReadiness() {
+        ProjectRequest valid = request();
+        valid.setConsoleSelfUpdate(true);
+        valid.setReadinessPath(" ");
+        ProjectConfig saved = service.saveOrUpdateProject(valid);
+        assertTrue(saved.isConsoleSelfUpdate());
+        assertEquals("/internal/self-update/ready", saved.getReadinessPath());
+
+        ProjectRequest wrongReadiness = request();
+        wrongReadiness.setConsoleSelfUpdate(true);
+        wrongReadiness.setReadinessPath("/actuator/health");
+        assertEquals(400, assertThrows(BusinessException.class, () -> service.saveOrUpdateProject(wrongReadiness)).getCode());
+
+        ProjectRequest restartMode = request();
+        restartMode.setConsoleSelfUpdate(true);
+        restartMode.setDeploymentMode(DeploymentMode.RESTART);
+        assertEquals(400, assertThrows(BusinessException.class, () -> service.saveOrUpdateProject(restartMode)).getCode());
+
+        ProjectRequest staticTool = request();
+        staticTool.setConsoleSelfUpdate(true);
+        staticTool.setBuildTool(BuildTool.STATIC);
+        assertEquals(400, assertThrows(BusinessException.class, () -> service.saveOrUpdateProject(staticTool)).getCode());
+
+        ProjectRequest twoNodes = request();
+        twoNodes.setConsoleSelfUpdate(true);
+        RemoteServerConfig second = new RemoteServerConfig();
+        second.setServerId("local-2");
+        second.setNodeType(DeployNodeType.LOCAL);
+        second.setRemoteDeployDir(temporary.resolve("app2").toString());
+        second.setEntryPort(18081);
+        twoNodes.setRemoteServers(List.of(twoNodes.getRemoteServers().get(0), second));
+        assertEquals(400, assertThrows(BusinessException.class, () -> service.saveOrUpdateProject(twoNodes)).getCode());
+
+        ProjectRequest sshNode = request();
+        sshNode.setConsoleSelfUpdate(true);
+        sshNode.getRemoteServers().get(0).setNodeType(DeployNodeType.SSH);
+        sshNode.getRemoteServers().get(0).setHost("10.0.0.10");
+        sshNode.getRemoteServers().get(0).setUsername("app");
+        sshNode.getRemoteServers().get(0).setPassword("pw");
+        assertEquals(400, assertThrows(BusinessException.class, () -> service.saveOrUpdateProject(sshNode)).getCode());
+    }
+
+    @Test void consoleLaunchArgsInheritPropertiesAndStripOverriddenForms() {
+        DeployProperties props = new DeployProperties();
+        props.setWorkspaceRoot(temporary.resolve("ws").toString());
+        props.setRemotePluginJar(temporary.resolve("plugins/plugin.jar").toString());
+        props.setRemotePluginHome(temporary.resolve("plugin-home").toString() + "/");
+        props.setApiToken("live-token");
+
+        List<String> args = RemotePluginDeploymentPlugin.buildConsoleLaunchArgs(List.of(
+                "--server.port=9090",
+                "--quick-deploy.workspace-root=/old/ws",
+                "--quick-deploy.remote-plugin-jar", "/old/plugin.jar",
+                "--quick-deploy.remote-plugin-home=/old/home",
+                "--quick-deploy.handover-secret=leaked",
+                "--quick-deploy.api-token", "old-token",
+                "--custom.flag=1"
+        ), props);
+
+        assertTrue(args.contains("--server.port=9090"));
+        assertTrue(args.contains("--custom.flag=1"));
+        assertTrue(args.contains("--quick-deploy.workspace-root=" + temporary.resolve("ws").toAbsolutePath().normalize()));
+        assertTrue(args.contains("--quick-deploy.remote-plugin-jar=" + temporary.resolve("plugins/plugin.jar").toAbsolutePath().normalize()));
+        assertTrue(args.contains("--quick-deploy.remote-plugin-home=" + temporary.resolve("plugin-home").toAbsolutePath().normalize()));
+        assertTrue(args.contains("--quick-deploy.api-token=live-token"));
+        assertFalse(args.stream().anyMatch(a -> a.contains("/old/") || a.contains("handover-secret") || a.contains("old-token")));
+    }
+
+    @Test void deployServiceRejectsStoppingConsoleSelfUpdateProjectThroughApi() {
+        ProjectRequest req = request();
+        req.setConsoleSelfUpdate(true);
+        req.setReadinessPath("/internal/self-update/ready");
+        service.saveOrUpdateProject(req);
+        DeployService deployService = new DeployService(repository, new DeployProperties());
+        assertEquals(400, assertThrows(BusinessException.class, () -> deployService.stop("test-service", null)).getCode());
+    }
+
+    @Test void extractSpringOptionHandlesSingleTwoTokenAndAbsentValues() {
+        assertNull(RemotePluginDeploymentPlugin.extractSpringOption(null, "quick-deploy.remote-plugin-home"));
+        assertNull(RemotePluginDeploymentPlugin.extractSpringOption(
+                List.of("--server.port=9090"), "quick-deploy.remote-plugin-home"));
+        assertEquals("/tmp/one", RemotePluginDeploymentPlugin.extractSpringOption(
+                List.of("--quick-deploy.remote-plugin-home=/tmp/one"), "quick-deploy.remote-plugin-home"));
+        assertEquals("/tmp/two", RemotePluginDeploymentPlugin.extractSpringOption(
+                List.of("--quick-deploy.remote-plugin-home=/tmp/one", "--quick-deploy.remote-plugin-home", "/tmp/two"),
+                "quick-deploy.remote-plugin-home"));
+    }
+
     private ProjectRequest withReadiness(String path) {
         ProjectRequest request = request();
         request.setReadinessPath(path);

@@ -116,7 +116,8 @@ public class DeployController {
             @PathVariable String projectId,
             @RequestBody(required = false) DeployRequest request) {
         RuntimeStatusInfo status = deployService.deploy(projectId, request);
-        return ApiResponse.ok("Artifact delivered to target node and application started", status);
+        return ApiResponse.ok(status.overallStatus() == com.example.quickdeploy.model.AppStatus.STARTING
+                ? "Self-update accepted; follow deployment records" : "Artifact delivered to target node and application started", status);
     }
 
     @PostMapping("/{projectId}/stop")
@@ -132,7 +133,8 @@ public class DeployController {
             @PathVariable String projectId,
             @RequestParam(value = "serverId", required = false) String serverId) {
         RuntimeStatusInfo status = deployService.restart(projectId, serverId);
-        return ApiResponse.ok("Application restarted on target node", status);
+        return ApiResponse.ok(status.overallStatus() == com.example.quickdeploy.model.AppStatus.STARTING
+                ? "Self-update accepted; follow deployment records" : "Application restarted on target node", status);
     }
 
     @GetMapping("/{projectId}/status")
@@ -191,7 +193,9 @@ public class DeployController {
         deployReq.setBuildId(buildRecord.getBuildId());
         RuntimeStatusInfo runtimeStatus = deployService.deploy(projectId, deployReq);
 
-        return ApiResponse.ok("Pipeline (upload -> build -> deploy) succeeded",
+        return ApiResponse.ok(runtimeStatus.overallStatus() == com.example.quickdeploy.model.AppStatus.STARTING
+                        ? "Build succeeded and self-update accepted; follow deployment records"
+                        : "Pipeline (upload -> build -> deploy) succeeded",
                 new PipelineResult(uploadResult, buildRecord, runtimeStatus));
     }
 }

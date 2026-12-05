@@ -21,6 +21,7 @@ public final class Protocol {
         public List<String> jvmArgs = new ArrayList<>();
         public List<String> appArgs = new ArrayList<>();
         public String readinessPath;
+        public boolean consoleSelfUpdate;
         public List<String> trustedProxyAddresses = new ArrayList<>();
         public int startupTimeoutSeconds = 120;
         public int observationSeconds = 10;
@@ -51,6 +52,7 @@ public final class Protocol {
         public long startedAt;
         public int port;
         public boolean uncertain;
+        public String handoverSecret;
     }
 
     public static final class ProjectState {
@@ -58,6 +60,7 @@ public final class Protocol {
         public String deployDir;
         public String kind;
         public int entryPort;
+        public boolean consoleSelfUpdate;
         public List<String> trustedProxyAddresses = new ArrayList<>();
         public String deploymentId;
         public String phase = "STOPPED";

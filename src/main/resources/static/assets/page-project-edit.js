@@ -13,6 +13,8 @@
     const serversListEl = document.getElementById('servers-list');
     const buildToolEl = document.getElementById('f-buildTool');
     const deploymentModeEl = document.getElementById('f-deploymentMode');
+    const consoleSelfUpdateEl = document.getElementById('f-consoleSelfUpdate');
+    const readinessPathEl = document.getElementById('f-readinessPath');
     const projectIdEl = document.getElementById('f-projectId');
     const bannerEl = document.getElementById('pe-banner');
 
@@ -51,12 +53,17 @@
       const isStatic = tool === 'STATIC';
       const isMaven = tool === 'MAVEN';
       const isPlugin = deploymentModeEl.value === 'REMOTE_PLUGIN';
+      const isSelfUpdate = consoleSelfUpdateEl.checked;
 
       document.getElementById('sec-build-opts').classList.toggle('hidden', isStatic);
       document.getElementById('sec-runtime-opts').classList.toggle('hidden', isStatic);
       document.getElementById('grp-mavenSettings').classList.toggle('hidden', !isMaven);
       document.getElementById('grp-healthCheckUrl').classList.toggle('hidden', isPlugin);
       document.getElementById('grp-readinessPath').classList.toggle('hidden', !isPlugin);
+      if (isSelfUpdate) {
+        readinessPathEl.value = '/internal/self-update/ready';
+      }
+      readinessPathEl.readOnly = isSelfUpdate;
       document.getElementById('deployment-mode-hint').textContent = isPlugin
         ? '目标机安装一个 Java 17 常驻插件；发布时自动检查候选版本、切换入口并等待旧请求完成。首次接入需调整访问入口。'
         : '按原有方式停止旧进程后再启动新进程，保留自定义启停命令。';
@@ -84,12 +91,20 @@
     });
     deploymentModeEl.addEventListener('change', () => {
       syncAllServersFromDom();
-      const pathEl = document.getElementById('f-readinessPath');
+      const pathEl = readinessPathEl;
       if (!pathEl.value && deploymentModeEl.value === 'REMOTE_PLUGIN') {
         try {
           const url = new URL(document.getElementById('f-healthCheckUrl').value);
           pathEl.value = url.pathname + url.search;
         } catch (_) { /* The user supplies an actual readiness endpoint. */ }
+      }
+      updateToolVisibility();
+    });
+    consoleSelfUpdateEl.addEventListener('change', () => {
+      syncAllServersFromDom();
+      if (consoleSelfUpdateEl.checked) {
+        deploymentModeEl.value = 'REMOTE_PLUGIN';
+        readinessPathEl.value = '/internal/self-update/ready';
       }
       updateToolVisibility();
     });
@@ -298,6 +313,7 @@
       document.getElementById('f-jvmOpts').value = data.jvmOpts !== undefined ? (data.jvmOpts || '') : '-Xms256m -Xmx512m';
       document.getElementById('f-appArgs').value = data.appArgs || '';
       document.getElementById('f-healthCheckUrl').value = data.healthCheckUrl || '';
+      document.getElementById('f-consoleSelfUpdate').checked = Boolean(data.consoleSelfUpdate);
       document.getElementById('f-readinessPath').value = data.readinessPath || '';
 
       serverRows = Array.isArray(data.remoteServers) && data.remoteServers.length > 0
@@ -314,8 +330,9 @@
         projectId: projectIdEl.value.trim(),
         name: document.getElementById('f-name').value.trim(),
         buildTool: tool,
+        consoleSelfUpdate: document.getElementById('f-consoleSelfUpdate').checked,
         deploymentMode: deploymentModeEl.value,
-        readinessPath: document.getElementById('f-readinessPath').value.trim(),
+        readinessPath: document.getElementById('f-consoleSelfUpdate').checked ? '/internal/self-update/ready' : document.getElementById('f-readinessPath').value.trim(),
         buildArgs: tool === 'STATIC' ? '' : document.getElementById('f-buildArgs').value.trim(),
         offlineBuild: document.getElementById('f-offlineBuild').checked,
         mavenSettingsPath: document.getElementById('f-mavenSettingsPath').value.trim(),
@@ -355,6 +372,17 @@
       }
       if (!payload.remoteServers || payload.remoteServers.length === 0) {
         return '至少配置一个部署目标节点';
+      }
+      if (payload.consoleSelfUpdate) {
+        if (payload.deploymentMode !== 'REMOTE_PLUGIN') {
+          return '控制台自身不停机更新必须使用远程插件模式 (REMOTE_PLUGIN)';
+        }
+        if (payload.buildTool === 'STATIC') {
+          return '控制台自身不停机更新仅支持 Java 构建 (MAVEN / GRADLE)';
+        }
+        if (payload.remoteServers.length !== 1 || payload.remoteServers[0].nodeType !== 'LOCAL') {
+          return '控制台自身不停机更新只能配置一个 LOCAL 本机节点';
+        }
       }
       if (payload.deploymentMode === 'REMOTE_PLUGIN' && payload.buildTool !== 'STATIC'
           && (!payload.readinessPath.startsWith('/') || payload.readinessPath.startsWith('//'))) {

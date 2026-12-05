@@ -129,6 +129,10 @@ public class DeployService {
             throw failure;
         }
 
+        if (project.isConsoleSelfUpdate()) {
+            return new RuntimeStatusInfo(projectId, AppStatus.STARTING, project.getCurrentDeployedBuildId(),
+                    nodeStatuses, LocalDateTime.now());
+        }
         List<NodeRuntimeStatus> allNodes = targetServers.size() == project.getRemoteServers().size()
                 ? nodeStatuses : getStatus(projectId).nodes();
         String confirmedBuild = commonRunningBuild(allNodes);
@@ -340,6 +344,10 @@ public class DeployService {
 
     private RuntimeStatusInfo stopInternal(String projectId, String serverId) {
         ProjectConfig project = workspaceRepository.getProjectOrThrow(projectId);
+        if (project.isConsoleSelfUpdate()) {
+            throw new BusinessException(400,
+                    "Cannot stop the managed console through its own API; use the plugin CLI on the host during a maintenance window");
+        }
         List<RemoteServerConfig> targetServers = selectTargetServers(project, serverId);
         List<NodeRuntimeStatus> nodeStatuses = new ArrayList<>();
 
@@ -831,7 +839,8 @@ public class DeployService {
         boolean anyFailed = nodes.stream().anyMatch(n -> n.status() == AppStatus.FAILED);
         boolean allRunning = !nodes.isEmpty() && nodes.stream().allMatch(n -> n.status() == AppStatus.RUNNING);
         String commonBuild = commonRunningBuild(nodes);
-        AppStatus overall = allRunning ? (commonBuild == null ? AppStatus.DEGRADED : AppStatus.RUNNING)
+        boolean anyStarting = nodes.stream().anyMatch(n -> n.status() == AppStatus.STARTING);
+        AppStatus overall = anyStarting && !anyFailed ? AppStatus.STARTING : allRunning ? (commonBuild == null ? AppStatus.DEGRADED : AppStatus.RUNNING)
                 : (anyRunning ? AppStatus.DEGRADED : (anyFailed ? AppStatus.FAILED : AppStatus.STOPPED));
         return new RuntimeStatusInfo(projectId, overall, allRunning ? commonBuild : deployedBuildId, nodes, LocalDateTime.now());
     }
