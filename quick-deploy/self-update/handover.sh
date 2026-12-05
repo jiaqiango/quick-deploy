@@ -179,11 +179,12 @@ stop_pid() {
 }
 
 start_jar() {
-    local jar="$1" release_dir pid
-    release_dir=$(dirname "$jar")
+    local jar="$1" pid
     log "启动 [$jar]"
     # 9>&- 关闭交接锁的 fd，避免新 JVM 继承后一直占锁导致下次自更新被拒
-    (cd "$release_dir" && exec nohup "$JAVA_BIN" $JVM_OPTS -jar "$jar" $APP_ARGS) \
+    # cd 到部署根目录而非本次 release 目录：workspace-root 默认 ./workspaces 是相对 CWD 的，
+    # 跟着 releases/{buildId} 走会让每次自更新都指向一个空的新工作空间
+    (cd "$DEPLOY_DIR" && exec nohup "$JAVA_BIN" $JVM_OPTS -jar "$jar" $APP_ARGS) \
         9>&- </dev/null >>"$APP_LOG" 2>&1 &
     pid=$!
     echo "$pid" >"$PID_FILE"
