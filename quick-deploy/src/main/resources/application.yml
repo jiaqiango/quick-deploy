@@ -27,6 +27,13 @@ quick-deploy:
   stop-timeout-seconds: 15
   # 启动后存活观察等待时间（秒）
   startup-verify-seconds: 3
+  # 独立远程插件，由发行包 plugins/ 提供；插件模式需要目标机 Java 17+
+  remote-plugin-jar: ./plugins/quick-deploy-remote-plugin.jar
+  # 可选：显式指定目标机插件目录；留空使用远程账号 HOME/.quick-deploy/remote-plugin
+  remote-plugin-home: ""
+  plugin-startup-timeout-seconds: 120
+  plugin-observation-seconds: 10
+  plugin-drain-timeout-seconds: 60
   # SSH / SFTP 连接超时时间（毫秒）
   ssh-connect-timeout-ms: 10000
   # SSH 远程命令执行超时时间（秒）

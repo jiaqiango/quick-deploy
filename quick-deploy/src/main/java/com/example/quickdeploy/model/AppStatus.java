@@ -5,5 +5,6 @@ public enum AppStatus {
     STARTING,
     RUNNING,
     STOPPING,
-    FAILED
+    FAILED,
+    DEGRADED
 }

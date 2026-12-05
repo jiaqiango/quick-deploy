@@ -195,10 +195,10 @@ public class BuildService {
             workspaceRepository.saveBuildRecord(record);
 
             // 更新项目最新成功构建号
-            ProjectConfig latestProject = workspaceRepository.getProjectOrThrow(projectId);
-            latestProject.setLatestBuildId(record.getBuildId());
-            latestProject.setUpdatedAt(LocalDateTime.now());
-            workspaceRepository.saveProject(latestProject);
+            workspaceRepository.updateProject(projectId, latestProject -> {
+                latestProject.setLatestBuildId(record.getBuildId());
+                latestProject.setUpdatedAt(LocalDateTime.now());
+            });
 
             log.info("Build [{}] succeeded for project [{}], artifact={}",
                     record.getBuildId(), projectId, archivedArtifact);

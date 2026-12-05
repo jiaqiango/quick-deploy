@@ -77,6 +77,24 @@
     <!-- TAB 1: RELEASE & PIPELINE -->
     <section class="tab-panel active" id="tab-release">
       <div class="stack-lg">
+        <div class="card hidden" id="plugin-card">
+          <div class="card-header">
+            <h2 class="card-title">不停机部署插件</h2>
+            <div class="toolbar-group">
+              <button type="button" class="btn btn-sm" id="btn-plugin-status">检查插件</button>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-plugin-install">安装并启动插件</button>
+            </div>
+          </div>
+          <div class="card-body stack-md">
+            <p class="secondary" style="margin:0;">首次安装后，请将访问入口切换到配置的固定端口。后续发布自动检查新版本、切流并等待旧请求完成。</p>
+            <div id="plugin-status" aria-live="polite">点击“检查插件”查看各节点是否就绪。</div>
+            <div class="flex-between">
+              <strong>部署记录与进度</strong>
+              <button type="button" class="btn btn-xs" id="btn-deployments-refresh">刷新记录</button>
+            </div>
+            <div id="deployment-progress" aria-live="polite">暂无部署记录。</div>
+          </div>
+        </div>
         <!-- One-Click Pipeline -->
         <div class="card">
           <div class="card-header">

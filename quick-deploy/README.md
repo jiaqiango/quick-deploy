@@ -1,5 +1,91 @@
 # Quick-Deploy (内网源码上传、本地编译与 SFTP/SSH 远程部署服务)
 
+## 插件式不停机发布
+
+选择 `deploymentMode: "REMOTE_PLUGIN"` 后，Quick-Deploy 会通过现有 SSH/SFTP 通道安装一个独立的 Java 插件。目标机每个部署账号运行一份常驻插件，各项目使用各自固定的 HTTP 入口端口。发布业务应用时插件保持运行，无需业务项目引入依赖或安装 Nginx。
+
+Java 发布按“启动候选实例 → HTTP 就绪检查 → 切换入口 → 观察新版本 → 等待旧请求完成 → 停止旧实例”执行。切流前检查失败保留旧版本；切流后观察失败恢复旧入口。前端先完整解压、校验到独立版本目录，再切换目录，旧页面仍可读取历史哈希资源。
+
+### 构建与首次接入
+
+```bash
+# 在源码目录构建控制台和插件；Maven 参数会原样传给两个构建
+bash package-dist.sh -DskipTests
+# 内网已有依赖缓存时可添加 -o
+# bash package-dist.sh -o -DskipTests
+
+mkdir -p /opt/apps/quick-deploy
+tar -xzf target/quick-deploy-distribution.tar.gz -C /opt/apps/quick-deploy
+cd /opt/apps/quick-deploy
+bash start.sh start
+```
+
+发行目录包含控制台 JAR、`start.sh` 和 `plugins/quick-deploy-remote-plugin.jar`。控制台通过 `quick-deploy.remote-plugin-jar` 指定插件包，默认值为 `./plugins/quick-deploy-remote-plugin.jar`。单独执行根目录 `mvn package` 仍只构建原有控制台 JAR。
+
+在页面新建项目时选择“远程插件 · 不停机发布”，填写目标节点和固定访问端口，Java 项目还需填写实际可用的就绪检查路径。保存后进入项目工作台，依次操作“安装并启动插件”“检查插件”“发布”。部署记录会自动显示候选启动、检查、切流和排空阶段。
+
+**首次接入需要一次入口调整**：让客户端或现有网关访问插件的 `entryPort`（1024–65535）。该端口必须空闲，若仍由原应用占用，需先安排首次迁移；插件不会强行停止、接管未受管的进程。后续发布和回滚继续使用同一个入口。
+
+目标机需要 Linux/WSL、可运行插件的 Java 17+、部署目录写权限，以及短暂同时运行两个业务 JVM 的内存。插件入口提供 HTTP；已有 HTTPS 网关继续处理 TLS 和证书。使用 HTTPS 网关时，在节点的 `trustedProxyAddresses` 填写其实际连接来源 IP，插件仅接纳这些来源提供的协议和主机转发信息；直接使用 HTTP 时保留空列表。插件控制命令经 SSH 和受限权限的本地 Unix Socket 传递。
+
+生产环境应由独立于控制台的进程管理方式托管插件。特别是 `LOCAL` 节点：由 systemd 托管的控制台启动插件后，插件可能仍属于控制台的 cgroup；控制台停止时会被一并清理。`nohup` 不提供开机自启或 cgroup 隔离，插件自身重启不在业务发布不停机保证内。
+
+### 项目配置示例
+
+```json
+{
+  "projectId": "order-service",
+  "name": "订单服务",
+  "buildTool": "MAVEN",
+  "deploymentMode": "REMOTE_PLUGIN",
+  "readinessPath": "/actuator/health/readiness",
+  "jvmOpts": "-Xms256m -Xmx512m",
+  "appArgs": "--spring.profiles.active=prod",
+  "remoteServers": [{
+    "serverId": "node-1",
+    "nodeType": "SSH",
+    "host": "192.168.10.21",
+    "port": 22,
+    "username": "appuser",
+    "authType": "PRIVATE_KEY",
+    "privateKeyPath": "/home/deploy/.ssh/id_ed25519",
+    "remoteDeployDir": "/opt/apps/order-service",
+    "remoteJavaBin": "java",
+    "pluginJavaBin": "java",
+    "entryPort": 8080,
+    "trustedProxyAddresses": []
+  }]
+}
+```
+
+`readinessPath` 必须是候选应用实际提供、无需登录且就绪时返回 HTTP 200 的路径，插件不会为业务应用创建该接口。默认连续三次 HTTP 200 才切流，启动等待最多 120 秒，切流后观察 10 秒，旧请求排空等待 60 秒。业务应用端口由插件分配并绑定 loopback，访问业务请使用固定入口端口。
+
+排空超时不会强杀旧实例：新版本继续提供服务，记录标记旧实例待回收；旧请求完成、旧实例安全退出前不复用该槽位。业务会话、数据库变更、定时任务和消息消费须支持两个版本短暂并存。
+
+前端将 `buildTool` 改为 `STATIC`，上传包含 `index.html` 的 `dist.zip`；同样配置 `entryPort` 和 `pluginJavaBin`，无需填写就绪路径。JS/CSS 等可变资源需使用内容哈希文件名，历史资源不会自动清理；相同资源路径对应不同内容的冲突包会被拒绝。HTML 不长期缓存，普通资源找不到时返回 404，不把缺失 JS/CSS 当作 SPA 页面。静态入口只提供前端文件；前端使用同源 `/api` 等地址时，应由已有网关把这些路径转发到后端固定入口，或在前端构建配置中设置后端地址。
+
+### 插件与部署记录 API
+
+以下接口沿用 `X-Deploy-Token`，响应仍为 `ApiResponse`。已有 `/deploy`、`/restart`、`/status`、`/logs`、pipeline 和自动部署均按项目发布模式执行；指定历史 `buildId` 即可回滚。
+
+```bash
+# 安装/启动所有节点插件，也可添加 ?serverId=node-1
+curl -X POST http://127.0.0.1:9090/api/projects/order-service/plugin/install
+curl http://127.0.0.1:9090/api/projects/order-service/plugin/status
+
+# 发起部署，调用保持同步；目标机任务独立于 SSH 请求执行
+curl -X POST http://127.0.0.1:9090/api/projects/order-service/deploy \
+  -H 'Content-Type: application/json' -d '{}'
+
+# 请求或 SSH 断开后，通过记录中的部署编号核验结果，避免重复提交
+curl http://127.0.0.1:9090/api/projects/order-service/deployments
+curl http://127.0.0.1:9090/api/projects/order-service/deployments/DEPLOYMENT_ID
+```
+
+历史配置缺省为 `RESTART`，继续采用下文原有重启流程；不会因为升级控制台自动改变线上入口。插件模式不执行原有 `customRestartCommand` / `customStopCommand`。插件自身升级、Quick-Deploy 自更新、WebSocket/无限长连接和主机故障高可用不属于本轮不停机保证，普通 HTTP 和网页发布是验收范围。
+
+---
+
 针对**网络受限/内网隔离环境**设计的轻量级 Java 持续构建与远程部署服务：
 1. **接口上传源码**：通过 REST API 上传 `.zip` 源码包至编译服务器。
 2. **编译机本地打包**：在编译机调用 Maven / Gradle（支持内网 `settings.xml` 与 `-o` 离线构建）生成可执行 JAR/WAR 并归档。

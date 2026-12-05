@@ -71,9 +71,10 @@ public class SourceUploadService {
             validateBuildDescriptor(project, srcDir);
 
             // 4. 更新项目的最新源码版本号
-            project.setLatestSourceVersion(version);
-            project.setUpdatedAt(LocalDateTime.now());
-            workspaceRepository.saveProject(project);
+            workspaceRepository.updateProject(projectId, latest -> {
+                latest.setLatestSourceVersion(version);
+                latest.setUpdatedAt(LocalDateTime.now());
+            });
 
             log.info("Project [{}] uploaded source version [{}], files={}, sha256={}",
                     projectId, version, extractedFiles, sha256);

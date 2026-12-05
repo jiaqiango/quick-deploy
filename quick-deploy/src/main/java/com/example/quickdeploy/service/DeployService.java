@@ -10,6 +10,8 @@ import com.example.quickdeploy.model.NodeRuntimeStatus;
 import com.example.quickdeploy.model.ProjectConfig;
 import com.example.quickdeploy.model.RemoteServerConfig;
 import com.example.quickdeploy.model.RuntimeStatusInfo;
+import com.example.quickdeploy.model.DeploymentMode;
+import com.example.quickdeploy.model.DeploymentRecord;
 import com.example.quickdeploy.model.dto.DeployRequest;
 import com.example.quickdeploy.repository.WorkspaceRepository;
 import com.example.quickdeploy.util.CommandUtils;
@@ -33,6 +35,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 
 @Service
 public class DeployService {
@@ -41,10 +48,15 @@ public class DeployService {
 
     private final WorkspaceRepository workspaceRepository;
     private final DeployProperties properties;
+    private final RemotePluginDeploymentPlugin remotePlugin;
+    private final DeploymentPlugin restartPlugin;
+    private final ConcurrentHashMap<String, ReentrantLock> deploymentLocks = new ConcurrentHashMap<>();
 
     public DeployService(WorkspaceRepository workspaceRepository, DeployProperties properties) {
         this.workspaceRepository = workspaceRepository;
         this.properties = properties;
+        this.remotePlugin = new RemotePluginDeploymentPlugin(workspaceRepository, properties);
+        this.restartPlugin = new RestartDeploymentPlugin();
     }
 
     /**
@@ -62,7 +74,11 @@ public class DeployService {
     /**
      * 将编译产物投放到目标节点（远程 SFTP 或本机复制），并执行部署/优雅重启
      */
-    public synchronized RuntimeStatusInfo deploy(String projectId, DeployRequest request) {
+    public RuntimeStatusInfo deploy(String projectId, DeployRequest request) {
+        return guarded(projectId, () -> deployInternal(projectId, request));
+    }
+
+    private RuntimeStatusInfo deployInternal(String projectId, DeployRequest request) {
         ProjectConfig project = workspaceRepository.getProjectOrThrow(projectId);
         DeployRequest req = request != null ? request : new DeployRequest();
 
@@ -74,6 +90,7 @@ public class DeployService {
             throw new BusinessException(400,
                     "No buildId specified and project [" + projectId + "] has no successful build yet. Please run build first.");
         }
+        if (!targetBuildId.matches("[A-Za-z0-9_-]{1,100}")) throw new BusinessException(400, "Invalid buildId");
 
         BuildRecord buildRecord = workspaceRepository.getBuildRecordOrThrow(projectId, targetBuildId);
         if (buildRecord.getStatus() != BuildStatus.SUCCESS) {
@@ -98,22 +115,31 @@ public class DeployService {
         CommandUtils.parseSafeArgs(appArgs);
 
         List<NodeRuntimeStatus> nodeStatuses = new ArrayList<>();
-        for (RemoteServerConfig server : targetServers) {
-            NodeRuntimeStatus nodeStatus;
-            if (project.getBuildTool() == BuildTool.STATIC) {
-                nodeStatus = deployStaticToSingleRemoteServer(project, server, targetBuildId, localArtifact);
-            } else {
-                nodeStatus = deployToSingleRemoteServer(
-                        project, server, targetBuildId, localArtifact, jvmOpts, appArgs);
+        try {
+            for (RemoteServerConfig server : targetServers) {
+                DeploymentPlugin plugin = project.getDeploymentMode() == DeploymentMode.REMOTE_PLUGIN ? remotePlugin : restartPlugin;
+                nodeStatuses.add(plugin.deploy(project, server, targetBuildId, localArtifact, jvmOpts, appArgs));
             }
-            nodeStatuses.add(nodeStatus);
+        } catch (RuntimeException failure) {
+            // A later node may fail after earlier nodes switched. Never retain a false cluster-wide version.
+            workspaceRepository.updateProject(projectId, latest -> {
+                latest.setCurrentDeployedBuildId(null);
+                latest.setUpdatedAt(LocalDateTime.now());
+            });
+            throw failure;
         }
 
-        project.setCurrentDeployedBuildId(targetBuildId);
-        project.setUpdatedAt(LocalDateTime.now());
-        workspaceRepository.saveProject(project);
+        List<NodeRuntimeStatus> allNodes = targetServers.size() == project.getRemoteServers().size()
+                ? nodeStatuses : getStatus(projectId).nodes();
+        String confirmedBuild = commonRunningBuild(allNodes);
+        workspaceRepository.updateProject(projectId, latest -> {
+            latest.setCurrentDeployedBuildId(sameTargets(project, latest) ? confirmedBuild : null);
+            latest.setUpdatedAt(LocalDateTime.now());
+        });
 
-        return buildOverallStatus(projectId, targetBuildId, nodeStatuses);
+        return project.getDeploymentMode() == DeploymentMode.REMOTE_PLUGIN
+                ? buildOverallStatus(projectId, confirmedBuild, allNodes)
+                : buildOverallStatus(projectId, targetBuildId, nodeStatuses);
     }
 
     /**
@@ -308,12 +334,20 @@ public class DeployService {
     /**
      * 停止目标节点上的项目进程（支持全部节点或指定 serverId）
      */
-    public synchronized RuntimeStatusInfo stop(String projectId, String serverId) {
+    public RuntimeStatusInfo stop(String projectId, String serverId) {
+        return guarded(projectId, () -> stopInternal(projectId, serverId));
+    }
+
+    private RuntimeStatusInfo stopInternal(String projectId, String serverId) {
         ProjectConfig project = workspaceRepository.getProjectOrThrow(projectId);
         List<RemoteServerConfig> targetServers = selectTargetServers(project, serverId);
         List<NodeRuntimeStatus> nodeStatuses = new ArrayList<>();
 
         for (RemoteServerConfig server : targetServers) {
+            if (project.getDeploymentMode() == DeploymentMode.REMOTE_PLUGIN) {
+                nodeStatuses.add(remotePlugin.stop(project, server));
+                continue;
+            }
             String baseDir = SshRemoteClient.normalizeRemotePath(server.getRemoteDeployDir());
             String remotePidFile = baseDir + "/run/app.pid";
             try (NodeClient node = openNode(server)) {
@@ -321,15 +355,34 @@ public class DeployService {
                 nodeStatuses.add(querySingleServerStatus(node, project, server));
             }
         }
-        return buildOverallStatus(projectId, project.getCurrentDeployedBuildId(), nodeStatuses);
+        RuntimeStatusInfo result = buildOverallStatus(projectId, project.getCurrentDeployedBuildId(), nodeStatuses);
+        if (project.getDeploymentMode() == DeploymentMode.REMOTE_PLUGIN) reconcilePluginMetadata(project, nodeStatuses);
+        return result;
     }
 
     /**
      * 远程重启项目进程（优先按目标节点当前已部署的 buildId 重启；若未记录或不可用则回退到 currentDeployedBuildId / latestBuildId）
      */
-    public synchronized RuntimeStatusInfo restart(String projectId, String serverId) {
+    public RuntimeStatusInfo restart(String projectId, String serverId) {
+        return guarded(projectId, () -> restartInternal(projectId, serverId));
+    }
+
+    private RuntimeStatusInfo restartInternal(String projectId, String serverId) {
         ProjectConfig project = workspaceRepository.getProjectOrThrow(projectId);
         List<RemoteServerConfig> targetServers = selectTargetServers(project, serverId);
+        if (project.getDeploymentMode() == DeploymentMode.REMOTE_PLUGIN) {
+            // Preserve each node's actual version, including intentional partial rollbacks.
+            List<NodeRuntimeStatus> statuses = new ArrayList<>();
+            for (RemoteServerConfig server : targetServers) {
+                String current = remotePlugin.status(project, server).deployedBuildId();
+                if (!StringUtils.hasText(current)) throw new BusinessException(409, "No active plugin release on " + server.getServerId());
+                DeployRequest nodeRequest = new DeployRequest();
+                nodeRequest.setBuildId(current);
+                nodeRequest.setServerId(server.getServerId());
+                statuses.addAll(deployInternal(projectId, nodeRequest).nodes());
+            }
+            return buildOverallStatus(projectId, commonRunningBuild(statuses), statuses);
+        }
         String targetBuildId = resolveRestartBuildId(project, targetServers);
 
         DeployRequest req = new DeployRequest();
@@ -346,6 +399,15 @@ public class DeployService {
         List<NodeRuntimeStatus> nodeStatuses = new ArrayList<>();
 
         for (RemoteServerConfig server : project.getRemoteServers()) {
+            if (project.getDeploymentMode() == DeploymentMode.REMOTE_PLUGIN) {
+                try { nodeStatuses.add(remotePlugin.status(project, server)); }
+                catch (Exception e) {
+                    nodeStatuses.add(new NodeRuntimeStatus(server.getServerId(), server.getHost(), server.getPort(),
+                            AppStatus.FAILED, null, null, null, null, null, null,
+                            "Plugin node check failed: " + e.getMessage(), LocalDateTime.now()));
+                }
+                continue;
+            }
             try (NodeClient node = openNode(server)) {
                 nodeStatuses.add(querySingleServerStatus(node, project, server));
             } catch (Exception e) {
@@ -368,7 +430,9 @@ public class DeployService {
                 ));
             }
         }
-        return buildOverallStatus(projectId, project.getCurrentDeployedBuildId(), nodeStatuses);
+        RuntimeStatusInfo result = buildOverallStatus(projectId, project.getCurrentDeployedBuildId(), nodeStatuses);
+        if (project.getDeploymentMode() == DeploymentMode.REMOTE_PLUGIN) reconcilePluginMetadata(project, nodeStatuses);
+        return result;
     }
 
     /**
@@ -383,11 +447,15 @@ public class DeployService {
         String remoteLogFile = project.getBuildTool() == BuildTool.STATIC
                 ? baseDir + "/.quickdeploy/deploy.log"
                 : baseDir + "/logs/app.log";
+        if (project.getDeploymentMode() == DeploymentMode.REMOTE_PLUGIN) {
+            remoteLogFile = remotePlugin.status(project, targetServer).remoteLogPath();
+            if (!StringUtils.hasText(remoteLogFile)) return Collections.emptyList();
+        }
         int safeLines = Math.max(1, Math.min(lines, 5000));
 
         try (NodeClient node = openNode(targetServer)) {
-            String cmd = String.format("if [ -f '%s' ]; then tail -n %d '%s'; else echo 'Log file not found: %s'; fi",
-                    remoteLogFile, safeLines, remoteLogFile, remoteLogFile);
+            String cmd = "if [ -f " + RemotePluginDeploymentPlugin.q(remoteLogFile) + " ]; then tail -n " + safeLines
+                    + " " + RemotePluginDeploymentPlugin.q(remoteLogFile) + "; else echo 'Log file not found'; fi";
             SshExecResult result = node.exec(cmd, properties.getSshCommandTimeoutSeconds());
             if (!StringUtils.hasText(result.stdout())) {
                 return Collections.emptyList();
@@ -761,8 +829,84 @@ public class DeployService {
                                                  List<NodeRuntimeStatus> nodes) {
         boolean anyRunning = nodes.stream().anyMatch(n -> n.status() == AppStatus.RUNNING);
         boolean anyFailed = nodes.stream().anyMatch(n -> n.status() == AppStatus.FAILED);
-        AppStatus overall = anyRunning ? AppStatus.RUNNING : (anyFailed ? AppStatus.FAILED : AppStatus.STOPPED);
-        return new RuntimeStatusInfo(projectId, overall, deployedBuildId, nodes, LocalDateTime.now());
+        boolean allRunning = !nodes.isEmpty() && nodes.stream().allMatch(n -> n.status() == AppStatus.RUNNING);
+        String commonBuild = commonRunningBuild(nodes);
+        AppStatus overall = allRunning ? (commonBuild == null ? AppStatus.DEGRADED : AppStatus.RUNNING)
+                : (anyRunning ? AppStatus.DEGRADED : (anyFailed ? AppStatus.FAILED : AppStatus.STOPPED));
+        return new RuntimeStatusInfo(projectId, overall, allRunning ? commonBuild : deployedBuildId, nodes, LocalDateTime.now());
+    }
+
+    private static String commonRunningBuild(List<NodeRuntimeStatus> nodes) {
+        if (nodes.isEmpty() || nodes.stream().anyMatch(n -> n.status() != AppStatus.RUNNING || n.deployedBuildId() == null)) return null;
+        String build = nodes.get(0).deployedBuildId();
+        return nodes.stream().allMatch(n -> Objects.equals(build, n.deployedBuildId())) ? build : null;
+    }
+
+    private static boolean sameTargets(ProjectConfig left, ProjectConfig right) {
+        if (left.getDeploymentMode() != right.getDeploymentMode() || left.getRemoteServers().size() != right.getRemoteServers().size()) return false;
+        for (int i = 0; i < left.getRemoteServers().size(); i++) {
+            RemoteServerConfig a = left.getRemoteServers().get(i), b = right.getRemoteServers().get(i);
+            if (!Objects.equals(a.getServerId(), b.getServerId()) || !Objects.equals(a.getRemoteDeployDir(), b.getRemoteDeployDir())
+                    || !Objects.equals(a.getHost(), b.getHost()) || !Objects.equals(a.getUsername(), b.getUsername())
+                    || a.getPort() != b.getPort() || a.getNodeType() != b.getNodeType()) return false;
+        }
+        return true;
+    }
+
+    private void reconcilePluginMetadata(ProjectConfig snapshot, List<NodeRuntimeStatus> nodes) {
+        String confirmed = commonRunningBuild(nodes);
+        if (Objects.equals(confirmed, snapshot.getCurrentDeployedBuildId())) return;
+        ReentrantLock lock = deploymentLocks.computeIfAbsent(snapshot.getProjectId(), key -> new ReentrantLock());
+        if (!lock.tryLock()) return;
+        try {
+            workspaceRepository.updateProject(snapshot.getProjectId(), latest -> {
+                if (sameTargets(snapshot, latest)
+                        && Objects.equals(latest.getCurrentDeployedBuildId(), snapshot.getCurrentDeployedBuildId())) {
+                    latest.setCurrentDeployedBuildId(confirmed);
+                    latest.setUpdatedAt(LocalDateTime.now());
+                }
+            });
+        } finally { lock.unlock(); }
+    }
+
+    private <T> T guarded(String projectId, Supplier<T> operation) {
+        ReentrantLock lock = deploymentLocks.computeIfAbsent(projectId, key -> new ReentrantLock());
+        if (!lock.tryLock()) throw new BusinessException(409, "Another deployment/stop/restart is running for project " + projectId);
+        try { return operation.get(); } finally { lock.unlock(); }
+    }
+
+    private final class RestartDeploymentPlugin implements DeploymentPlugin {
+        @Override public NodeRuntimeStatus deploy(ProjectConfig project, RemoteServerConfig server, String buildId,
+                                                   Path artifact, String jvmOpts, String appArgs) {
+            return project.getBuildTool() == BuildTool.STATIC
+                    ? deployStaticToSingleRemoteServer(project, server, buildId, artifact)
+                    : deployToSingleRemoteServer(project, server, buildId, artifact, jvmOpts, appArgs);
+        }
+    }
+
+    public List<Map<String, Object>> installPlugin(String projectId, String serverId) {
+        return guarded(projectId, () -> {
+            ProjectConfig project = workspaceRepository.getProjectOrThrow(projectId);
+            if (project.getDeploymentMode() != DeploymentMode.REMOTE_PLUGIN) throw new BusinessException(400, "Select REMOTE_PLUGIN deployment mode first");
+            return selectTargetServers(project, serverId).stream().map(remotePlugin::install).toList();
+        });
+    }
+
+    public List<Map<String, Object>> pluginStatus(String projectId, String serverId) {
+        ProjectConfig project = workspaceRepository.getProjectOrThrow(projectId);
+        return selectTargetServers(project, serverId).stream().map(remotePlugin::pluginStatus).toList();
+    }
+
+    public List<DeploymentRecord> listDeployments(String projectId) {
+        workspaceRepository.getProjectOrThrow(projectId);
+        return workspaceRepository.listDeployments(projectId);
+    }
+
+    public DeploymentRecord getDeployment(String projectId, String deploymentId) {
+        ProjectConfig project = workspaceRepository.getProjectOrThrow(projectId);
+        DeploymentRecord result = remotePlugin.refreshDeployment(project, workspaceRepository.getDeployment(projectId, deploymentId));
+        if (result.terminal) getStatus(projectId);
+        return result;
     }
 
     private String wrapBashLogin(String script) {

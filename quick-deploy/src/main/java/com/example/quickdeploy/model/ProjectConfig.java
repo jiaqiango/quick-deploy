@@ -18,6 +18,13 @@ public class ProjectConfig {
     private String jvmOpts = "-Xms256m -Xmx512m";
     private String appArgs = "";
     private String healthCheckUrl;
+    private DeploymentMode deploymentMode = DeploymentMode.RESTART;
+    private String readinessPath;
+
+    public DeploymentMode getDeploymentMode() { return deploymentMode == null ? DeploymentMode.RESTART : deploymentMode; }
+    public void setDeploymentMode(DeploymentMode deploymentMode) { this.deploymentMode = deploymentMode; }
+    public String getReadinessPath() { return readinessPath; }
+    public void setReadinessPath(String readinessPath) { this.readinessPath = readinessPath; }
 
     /**
      * 远程目标部署服务器列表（通过 SFTP 上传产物 + SSH 远程执行启停）

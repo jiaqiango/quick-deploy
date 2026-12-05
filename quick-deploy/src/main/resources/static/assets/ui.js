@@ -363,11 +363,12 @@
   function statusBadge(status) {
     const s = String(status || 'UNKNOWN').toUpperCase();
     let cls = 'badge-neutral';
-    if (s === 'RUNNING' || s === 'SUCCESS') cls = 'badge-success';
-    else if (s === 'PENDING' || s === 'STARTING' || s === 'STOPPING') cls = 'badge-warning';
+    if (s === 'RUNNING' || s === 'SUCCESS' || s === 'SUCCEEDED') cls = 'badge-success';
+    else if (['PENDING', 'UPLOADING', 'STARTING', 'STOPPING', 'PREPARING', 'READY', 'SWITCHING', 'OBSERVING', 'DRAINING', 'DEGRADED', 'ROLLED_BACK', 'UNKNOWN', 'INTERRUPTED', 'PENDING_CLEANUP'].includes(s)) cls = 'badge-warning';
     else if (s === 'FAILED') cls = 'badge-danger';
     else if (s === 'STOPPED' || s === 'IDLE') cls = 'badge-neutral';
-    return '<span class="badge ' + cls + '"><span class="badge-dot"></span>' + escapeHtml(s) + '</span>';
+    const label = s === 'DEGRADED' ? '部分可用 / 版本不一致' : s;
+    return '<span class="badge ' + cls + '"><span class="badge-dot"></span>' + escapeHtml(label) + '</span>';
   }
 
   function buildToolBadge(tool) {

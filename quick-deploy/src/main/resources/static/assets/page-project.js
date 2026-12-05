@@ -15,11 +15,13 @@
       buildLogLines: [],
       asyncLogLines: [],
       runtimeLogLines: [],
+      deploymentPollBusy: false,
       timers: {
         asyncBuild: null,
         buildLog: null,
         runtimePoll: null,
-        runtimeLog: null
+        runtimeLog: null,
+        deploymentPoll: null
       }
     };
 
@@ -150,12 +152,22 @@
       renderProjectMeta();
       renderBuildsTable();
       populateDeploySelectors();
+      if (project.deploymentMode === 'REMOTE_PLUGIN') {
+        refreshDeployments().catch(() => {});
+        if (!state.timers.deploymentPoll) {
+          state.timers.deploymentPoll = setInterval(() => refreshDeployments().catch(() => {}), 3000);
+        }
+      } else {
+        clearTimer('deploymentPoll');
+      }
     }
 
     function renderProjectMeta() {
       const p = state.project;
       if (!p) return;
       const isStatic = p.buildTool === 'STATIC';
+      const isPlugin = p.deploymentMode === 'REMOTE_PLUGIN';
+      document.getElementById('plugin-card').classList.toggle('hidden', !isPlugin);
 
       document.title = p.name + ' (' + p.projectId + ') — Quick-Deploy';
       document.getElementById('pw-title').textContent = p.name;
@@ -178,7 +190,9 @@
       // Adapt UI for STATIC vs Java
       document.getElementById('pipe-targets-readonly').value =
         servers.map((s) => (s.serverId || 'node') + ' @ ' + nodeLocation(s)).join(' ; ') || '未配置节点';
-      document.getElementById('pipe-desc').textContent = isStatic
+      document.getElementById('pipe-desc').textContent = isPlugin
+        ? (isStatic ? '上传静态包 → 归档 → 验证资源 → 切换版本目录' : '上传源码 → 编译 → 候选就绪检查 → 切流 → 旧请求排空')
+        : isStatic
         ? '上传静态包 ZIP -> 归档 dist.zip -> 分发到目标节点 -> 解压替换站点目录'
         : '上传源码 ZIP -> 同步编译打包 -> 分发到目标节点 -> 优雅重启与存活校验';
       document.getElementById('pipe-drop-hint').textContent = isStatic
@@ -192,6 +206,84 @@
         ? '(.quickdeploy/deploy.log)'
         : '(logs/app.log)';
     }
+
+    const deploymentPhases = {
+      UPLOADING: '上传产物', PREPARING: '准备产物', STARTING: '启动候选版本', READY: '候选版本就绪',
+      SWITCHING: '切换入口', OBSERVING: '观察新版本', DRAINING: '等待旧请求完成',
+      SUCCEEDED: '发布完成', FAILED: '发布失败', ROLLED_BACK: '已恢复旧版本', UNKNOWN: '连接中断，待核验目标机结果',
+      INTERRUPTED: '插件重启，需检查当前版本', PENDING_CLEANUP: '旧实例待回收'
+    };
+
+    async function refreshDeployments() {
+      if (!state.project || state.project.deploymentMode !== 'REMOTE_PLUGIN' || state.deploymentPollBusy) return;
+      state.deploymentPollBusy = true;
+      try {
+        const records = await api.listDeployments(state.projectId);
+        const list = Array.isArray(records) ? records.slice() : [];
+        list.sort((a, b) => String(b.startedAt || '').localeCompare(String(a.startedAt || '')));
+        document.getElementById('deployment-progress').innerHTML = list.length
+          ? list.slice(0, 12).map((r) =>
+            '<div class="server-block" style="margin-bottom:8px;font-size:12.5px;">' +
+            '<div class="flex-between"><strong>' + ui.escapeHtml(r.serverId || '-') + ' · ' + ui.escapeHtml(r.buildId || '-') + '</strong>' + ui.statusBadge(r.phase) + '</div>' +
+            '<div>' + ui.escapeHtml(deploymentPhases[r.phase] || r.phase || '等待状态') +
+            (r.message ? ' · ' + ui.escapeHtml(r.message) : '') + '</div>' +
+            '<div class="mono muted" style="word-break:break-all;">部署编号: ' + ui.escapeHtml(r.deploymentId || '-') + '</div>' +
+            '<button type="button" class="btn btn-xs act-check-deployment" data-did="' + ui.escapeHtml(r.deploymentId || '') + '">核验目标机结果</button>' +
+            '</div>').join('')
+          : '<span class="muted">暂无部署记录；发布开始后会自动刷新。</span>';
+        document.querySelectorAll('.act-check-deployment').forEach((button) => {
+          button.addEventListener('click', async () => {
+            button.disabled = true;
+            try {
+              const r = await api.getDeployment(state.projectId, button.dataset.did);
+              ui.toast(r.terminal && !r.success ? 'warning' : 'info', deploymentPhases[r.phase] || r.phase || '部署状态',
+                (r.message || '') + ' · ' + r.deploymentId);
+              await refreshDeployments();
+            } catch (err) {
+              ui.toast('error', '核验失败', err.message);
+            } finally {
+              button.disabled = false;
+            }
+          });
+        });
+      } finally {
+        state.deploymentPollBusy = false;
+      }
+    }
+
+    function renderPluginStatus(nodes) {
+      document.getElementById('plugin-status').innerHTML = (Array.isArray(nodes) ? nodes : []).map((n) =>
+        '<div style="margin-bottom:6px;"><strong>' + ui.escapeHtml(n.serverId || '-') + '</strong> ' +
+        ui.statusBadge(n.running ? 'RUNNING' : (n.installed ? 'STOPPED' : 'PENDING')) +
+        ' <span>' + ui.escapeHtml(n.message || (n.running ? '插件运行中' : '尚未就绪')) + '</span></div>'
+      ).join('') || '<span class="muted">未返回节点信息。</span>';
+    }
+
+    document.getElementById('btn-plugin-status').addEventListener('click', async (event) => {
+      event.currentTarget.disabled = true;
+      try {
+        renderPluginStatus(await api.getPluginStatus(state.projectId));
+      } catch (err) {
+        document.getElementById('plugin-status').textContent = '检查失败: ' + err.message;
+      } finally {
+        document.getElementById('btn-plugin-status').disabled = false;
+      }
+    });
+    document.getElementById('btn-plugin-install').addEventListener('click', async () => {
+      const button = document.getElementById('btn-plugin-install');
+      button.disabled = true;
+      document.getElementById('plugin-status').textContent = '正在检查 Java 并安装、启动插件…';
+      try {
+        renderPluginStatus(await api.installPlugin(state.projectId));
+      } catch (err) {
+        document.getElementById('plugin-status').textContent = '安装失败: ' + err.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
+    document.getElementById('btn-deployments-refresh').addEventListener('click', () => {
+      refreshDeployments().catch((err) => ui.toast('error', '刷新部署记录失败', err.message));
+    });
 
     function populateDeploySelectors() {
       const p = state.project;
@@ -258,7 +350,9 @@
               const sec = Math.floor((Date.now() - startTs) / 1000);
               ui.updateProgress(progEl, {
                 phase: 'processing',
-                processingText: isStatic
+                processingText: state.project.deploymentMode === 'REMOTE_PLUGIN'
+                  ? '正在构建并发布，插件阶段见上方“部署记录与进度”…'
+                  : isStatic
                   ? '正在归档静态包并 SFTP 上传解压...'
                   : '正在编译打包、SFTP 上传产物并执行 SSH 远程重启...',
                 elapsedText: '已耗时 ' + sec + 's'
@@ -445,7 +539,9 @@
       const btn = document.getElementById('btn-step-deploy');
       const resEl = document.getElementById('dep-result');
       btn.disabled = true;
-      resEl.innerHTML = '<span class="muted">正在 SFTP 分发产物并 SSH 远程重启，请稍候...</span>';
+      resEl.innerHTML = '<span class="muted">' + (state.project.deploymentMode === 'REMOTE_PLUGIN'
+        ? '正在发布；候选检查、切流和排空阶段见上方部署记录。'
+        : '正在 SFTP 分发产物并 SSH 远程重启，请稍候...') + '</span>';
 
       try {
         const status = await api.deploy(state.projectId, {
@@ -666,10 +762,14 @@
         '  <td class="mono" style="font-size:12px;">' +
         '    <div>PID: ' + (n.pid ? ui.escapeHtml(n.pid) : '-') + '</div>' +
         '    <div class="muted">时长: ' + ui.escapeHtml(n.uptime || '-') + '</div>' +
+        (n.entryPort ? '<div class="muted">入口端口: ' + ui.escapeHtml(n.entryPort) + '</div>' : '') +
         '  </td>' +
         '  <td class="mono" style="font-size:12px;">' + ui.escapeHtml(n.deployedBuildId || '-') + '</td>' +
         '  <td style="max-width:400px;">' +
         '    <div style="font-size:12.5px;">' + ui.escapeHtml(n.message || '-') + '</div>' +
+        (n.phase ? '<div>' + ui.escapeHtml(deploymentPhases[n.phase] || n.phase) + '</div>' : '') +
+        (n.pendingCleanup ? '<div class="text-warning">旧实例待回收，未完成前不能复用其槽位。</div>' : '') +
+        (n.deploymentId ? '<div class="mono muted" style="font-size:11px;word-break:break-all;">部署编号: ' + ui.escapeHtml(n.deploymentId) + '</div>' : '') +
         (n.commandLine ? '<div class="mono muted" style="font-size:11px;word-break:break-all;margin-top:3px;">' + ui.escapeHtml(n.commandLine) + '</div>' : '') +
         '  </td>' +
         '  <td>' +

@@ -4,6 +4,7 @@ import com.example.quickdeploy.common.BusinessException;
 import com.example.quickdeploy.config.DeployProperties;
 import com.example.quickdeploy.model.BuildRecord;
 import com.example.quickdeploy.model.ProjectConfig;
+import com.example.quickdeploy.model.DeploymentRecord;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import org.springframework.stereotype.Repository;
@@ -13,6 +14,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.util.function.Consumer;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
@@ -102,9 +106,77 @@ public class WorkspaceRepository {
             Files.createDirectories(getLogsDir(config.getProjectId()));
 
             Path configFile = projectDir.resolve("project.json");
-            objectMapper.writeValue(configFile.toFile(), config);
+            writeJsonAtomically(configFile, config);
         } catch (IOException e) {
             throw new BusinessException("Failed to save project metadata: " + e.getMessage(), e);
+        }
+    }
+
+    /** Serialize read/modify/write together so deployment cannot overwrite a concurrent build or edit. */
+    public synchronized ProjectConfig updateProject(String projectId, Consumer<ProjectConfig> update) {
+        ProjectConfig config = findProject(projectId).orElseGet(() -> {
+            ProjectConfig created = new ProjectConfig();
+            created.setProjectId(projectId);
+            created.setCreatedAt(java.time.LocalDateTime.now());
+            return created;
+        });
+        update.accept(config);
+        saveProject(config);
+        return config;
+    }
+
+    public synchronized void saveDeployment(DeploymentRecord record) {
+        try {
+            Path dir = getProjectDir(record.projectId).resolve("deployments");
+            Files.createDirectories(dir);
+            writeJsonAtomically(dir.resolve(safeDeploymentId(record.deploymentId) + ".json"), record);
+        } catch (IOException e) {
+            throw new BusinessException("Failed to save deployment record: " + e.getMessage(), e);
+        }
+    }
+
+    public DeploymentRecord getDeployment(String projectId, String deploymentId) {
+        Path path = getProjectDir(projectId).resolve("deployments").resolve(safeDeploymentId(deploymentId) + ".json");
+        if (!Files.isRegularFile(path)) throw new BusinessException(404, "Deployment not found: " + deploymentId);
+        try {
+            return objectMapper.readValue(path.toFile(), DeploymentRecord.class);
+        } catch (IOException e) {
+            throw new BusinessException("Failed to read deployment record: " + e.getMessage(), e);
+        }
+    }
+
+    public List<DeploymentRecord> listDeployments(String projectId) {
+        Path dir = getProjectDir(projectId).resolve("deployments");
+        if (!Files.isDirectory(dir)) return List.of();
+        try (Stream<Path> paths = Files.list(dir)) {
+            return paths.filter(p -> p.getFileName().toString().matches("[A-Za-z0-9_-]{1,100}\\.json"))
+                    .map(p -> getDeployment(projectId, p.getFileName().toString().replaceFirst("\\.json$", "")))
+                    .sorted(Comparator.comparing((DeploymentRecord r) -> r.startedAt,
+                            Comparator.nullsLast(Comparator.reverseOrder())))
+                    .toList();
+        } catch (IOException e) {
+            throw new BusinessException("Failed to list deployment records: " + e.getMessage(), e);
+        }
+    }
+
+    private static String safeDeploymentId(String id) {
+        if (id == null || !id.matches("[A-Za-z0-9_-]{1,100}")) {
+            throw new BusinessException(400, "Invalid deploymentId");
+        }
+        return id;
+    }
+
+    private void writeJsonAtomically(Path path, Object value) throws IOException {
+        Path temporary = Files.createTempFile(path.getParent(), ".qd-write-", ".json");
+        try {
+            objectMapper.writeValue(temporary.toFile(), value);
+            try {
+                Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temporary);
         }
     }
 
@@ -153,7 +225,7 @@ public class WorkspaceRepository {
             Path buildDir = getBuildDir(record.getProjectId(), record.getBuildId());
             Files.createDirectories(buildDir);
             Path buildFile = buildDir.resolve("build.json");
-            objectMapper.writeValue(buildFile.toFile(), record);
+            writeJsonAtomically(buildFile, record);
         } catch (IOException e) {
             throw new BusinessException("Failed to save build record: " + e.getMessage(), e);
         }

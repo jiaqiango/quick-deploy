@@ -6,6 +6,7 @@ import com.example.quickdeploy.model.PipelineResult;
 import com.example.quickdeploy.model.ProjectConfig;
 import com.example.quickdeploy.model.RuntimeStatusInfo;
 import com.example.quickdeploy.model.SourceUploadResult;
+import com.example.quickdeploy.model.DeploymentRecord;
 import com.example.quickdeploy.model.dto.BuildRequest;
 import com.example.quickdeploy.model.dto.DeployRequest;
 import com.example.quickdeploy.model.dto.ProjectRequest;
@@ -26,6 +27,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/projects")
@@ -147,6 +149,28 @@ public class DeployController {
     }
 
     // ==================== 5. 一键上传+编译+部署流水线 ====================
+
+    @PostMapping("/{projectId}/plugin/install")
+    public ApiResponse<List<Map<String, Object>>> installPlugin(@PathVariable String projectId,
+            @RequestParam(value = "serverId", required = false) String serverId) {
+        return ApiResponse.ok(deployService.installPlugin(projectId, serverId));
+    }
+
+    @GetMapping("/{projectId}/plugin/status")
+    public ApiResponse<List<Map<String, Object>>> pluginStatus(@PathVariable String projectId,
+            @RequestParam(value = "serverId", required = false) String serverId) {
+        return ApiResponse.ok(deployService.pluginStatus(projectId, serverId));
+    }
+
+    @GetMapping("/{projectId}/deployments")
+    public ApiResponse<List<DeploymentRecord>> deployments(@PathVariable String projectId) {
+        return ApiResponse.ok(deployService.listDeployments(projectId));
+    }
+
+    @GetMapping("/{projectId}/deployments/{deploymentId}")
+    public ApiResponse<DeploymentRecord> deployment(@PathVariable String projectId, @PathVariable String deploymentId) {
+        return ApiResponse.ok(deployService.getDeployment(projectId, deploymentId));
+    }
 
     @PostMapping(value = "/{projectId}/pipeline", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiResponse<PipelineResult> uploadBuildAndDeploy(

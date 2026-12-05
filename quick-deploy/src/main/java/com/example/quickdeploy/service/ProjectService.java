@@ -5,6 +5,7 @@ import com.example.quickdeploy.model.BuildTool;
 import com.example.quickdeploy.model.ProjectConfig;
 import com.example.quickdeploy.model.RemoteServerConfig;
 import com.example.quickdeploy.model.SshAuthType;
+import com.example.quickdeploy.model.DeploymentMode;
 import com.example.quickdeploy.model.dto.ProjectRequest;
 import com.example.quickdeploy.repository.WorkspaceRepository;
 import com.example.quickdeploy.util.CommandUtils;
@@ -32,43 +33,75 @@ public class ProjectService {
 
     public ProjectConfig saveOrUpdateProject(ProjectRequest request) {
         validateRemoteServers(request.getRemoteServers());
+        validatePluginConfiguration(request);
+        return workspaceRepository.updateProject(request.getProjectId(), config -> {
+            config.setDeploymentMode(request.getDeploymentMode());
+            config.setReadinessPath(request.getReadinessPath());
+            config.setName(request.getName());
+            config.setBuildTool(request.getBuildTool() != null ? request.getBuildTool() : BuildTool.MAVEN);
+            if (StringUtils.hasText(request.getBuildArgs())) {
+                config.setBuildArgs(request.getBuildArgs().trim());
+            } else if (config.getBuildTool() == BuildTool.STATIC) {
+                config.setBuildArgs("");
+            } else {
+                config.setBuildArgs(config.getBuildTool() == BuildTool.MAVEN
+                        ? "clean package -DskipTests"
+                        : "clean build -x test");
+            }
+            config.setOfflineBuild(Boolean.TRUE.equals(request.getOfflineBuild()));
+            config.setMavenSettingsPath(request.getMavenSettingsPath());
+            config.setJdkHome(request.getJdkHome());
+            config.setSubModulePath(request.getSubModulePath());
+            config.setArtifactRelPath(request.getArtifactRelPath());
+            if (request.getJvmOpts() != null) {
+                config.setJvmOpts(request.getJvmOpts().trim());
+            }
+            if (request.getAppArgs() != null) {
+                config.setAppArgs(request.getAppArgs().trim());
+            }
+            config.setHealthCheckUrl(request.getHealthCheckUrl());
+            config.setRemoteServers(request.getRemoteServers());
+            config.setUpdatedAt(LocalDateTime.now());
+        });
+    }
 
-        ProjectConfig config = workspaceRepository.findProject(request.getProjectId())
-                .orElseGet(() -> {
-                    ProjectConfig created = new ProjectConfig();
-                    created.setProjectId(request.getProjectId());
-                    created.setCreatedAt(LocalDateTime.now());
-                    return created;
-                });
-
-        config.setName(request.getName());
-        config.setBuildTool(request.getBuildTool() != null ? request.getBuildTool() : BuildTool.MAVEN);
-        if (StringUtils.hasText(request.getBuildArgs())) {
-            config.setBuildArgs(request.getBuildArgs().trim());
-        } else if (config.getBuildTool() == BuildTool.STATIC) {
-            config.setBuildArgs("");
-        } else {
-            config.setBuildArgs(config.getBuildTool() == BuildTool.MAVEN
-                    ? "clean package -DskipTests"
-                    : "clean build -x test");
+    private void validatePluginConfiguration(ProjectRequest request) {
+        if (request.getDeploymentMode() != DeploymentMode.REMOTE_PLUGIN) return;
+        if (request.getBuildTool() != BuildTool.STATIC) {
+            String path = request.getReadinessPath();
+            if (path == null || !path.startsWith("/") || path.startsWith("//")
+                    || path.contains("#") || path.chars().anyMatch(Character::isWhitespace)) {
+                throw new BusinessException(400, "Plugin Java deployment requires readinessPath, e.g. /actuator/health/readiness");
+            }
         }
-        config.setOfflineBuild(Boolean.TRUE.equals(request.getOfflineBuild()));
-        config.setMavenSettingsPath(request.getMavenSettingsPath());
-        config.setJdkHome(request.getJdkHome());
-        config.setSubModulePath(request.getSubModulePath());
-        config.setArtifactRelPath(request.getArtifactRelPath());
-        if (request.getJvmOpts() != null) {
-            config.setJvmOpts(request.getJvmOpts().trim());
+        Set<String> ids = new java.util.HashSet<>();
+        for (RemoteServerConfig server : request.getRemoteServers()) {
+            if (!ids.add(server.getServerId())) throw new BusinessException(400, "Duplicate serverId: " + server.getServerId());
+            if (server.getEntryPort() == null || server.getEntryPort() < 1024 || server.getEntryPort() > 65535) {
+                throw new BusinessException(400, "Plugin entryPort must be between 1024 and 65535 for " + server.getServerId());
+            }
+            if (StringUtils.hasText(server.getCustomRestartCommand()) || StringUtils.hasText(server.getCustomStopCommand())) {
+                throw new BusinessException(400, "Plugin mode does not run customRestartCommand/customStopCommand");
+            }
+            if (!StringUtils.hasText(server.getPluginJavaBin())) server.setPluginJavaBin("java");
+            for (String address : server.getTrustedProxyAddresses()) {
+                boolean ipv4 = address != null && address.matches("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}");
+                boolean ipv6 = address != null && address.contains(":") && address.matches("[0-9A-Fa-f:]+(?:%[0-9]+)?");
+                try {
+                    if (!ipv4 && !ipv6) throw new IllegalArgumentException();
+                    if (ipv4) for (String octet : address.split("\\.")) {
+                        if (Integer.parseInt(octet) > 255) throw new IllegalArgumentException();
+                    }
+                    java.net.InetAddress.getByName(address);
+                } catch (Exception e) {
+                    throw new BusinessException(400, "trustedProxyAddresses requires IP literals: " + address);
+                }
+            }
+            String dir = SshRemoteClient.normalizeRemotePath(server.getRemoteDeployDir());
+            if (!dir.startsWith("/") || UNSAFE_LOCAL_DIRS.contains(dir) || dir.contains("/../") || dir.endsWith("/..")) {
+                throw new BusinessException(400, "Plugin deployment requires a dedicated absolute remoteDeployDir");
+            }
         }
-        if (request.getAppArgs() != null) {
-            config.setAppArgs(request.getAppArgs().trim());
-        }
-        config.setHealthCheckUrl(request.getHealthCheckUrl());
-        config.setRemoteServers(request.getRemoteServers());
-        config.setUpdatedAt(LocalDateTime.now());
-
-        workspaceRepository.saveProject(config);
-        return config;
     }
 
     private void validateRemoteServers(List<RemoteServerConfig> servers) {

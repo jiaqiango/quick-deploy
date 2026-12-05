@@ -12,6 +12,7 @@
     const existingSelect = document.getElementById('pe-existing-select');
     const serversListEl = document.getElementById('servers-list');
     const buildToolEl = document.getElementById('f-buildTool');
+    const deploymentModeEl = document.getElementById('f-deploymentMode');
     const projectIdEl = document.getElementById('f-projectId');
     const bannerEl = document.getElementById('pe-banner');
 
@@ -37,6 +38,9 @@
         privateKeyPassphrase: '',
         remoteDeployDir: '',
         remoteJavaBin: 'java',
+        entryPort: 8080,
+        pluginJavaBin: 'java',
+        trustedProxyAddresses: [],
         customRestartCommand: '',
         customStopCommand: ''
       };
@@ -46,10 +50,16 @@
       const tool = buildToolEl.value;
       const isStatic = tool === 'STATIC';
       const isMaven = tool === 'MAVEN';
+      const isPlugin = deploymentModeEl.value === 'REMOTE_PLUGIN';
 
       document.getElementById('sec-build-opts').classList.toggle('hidden', isStatic);
       document.getElementById('sec-runtime-opts').classList.toggle('hidden', isStatic);
       document.getElementById('grp-mavenSettings').classList.toggle('hidden', !isMaven);
+      document.getElementById('grp-healthCheckUrl').classList.toggle('hidden', isPlugin);
+      document.getElementById('grp-readinessPath').classList.toggle('hidden', !isPlugin);
+      document.getElementById('deployment-mode-hint').textContent = isPlugin
+        ? '目标机安装一个 Java 17 常驻插件；发布时自动检查候选版本、切换入口并等待旧请求完成。首次接入需调整访问入口。'
+        : '按原有方式停止旧进程后再启动新进程，保留自定义启停命令。';
 
       const hintSub = document.getElementById('hint-subModulePath');
       hintSub.textContent = isStatic
@@ -68,7 +78,21 @@
       renderServers();
     }
 
-    buildToolEl.addEventListener('change', updateToolVisibility);
+    buildToolEl.addEventListener('change', () => {
+      syncAllServersFromDom();
+      updateToolVisibility();
+    });
+    deploymentModeEl.addEventListener('change', () => {
+      syncAllServersFromDom();
+      const pathEl = document.getElementById('f-readinessPath');
+      if (!pathEl.value && deploymentModeEl.value === 'REMOTE_PLUGIN') {
+        try {
+          const url = new URL(document.getElementById('f-healthCheckUrl').value);
+          pathEl.value = url.pathname + url.search;
+        } catch (_) { /* The user supplies an actual readiness endpoint. */ }
+      }
+      updateToolVisibility();
+    });
 
     function syncServerFromDom(idx) {
       const block = serversListEl.querySelector('.server-block[data-idx="' + idx + '"]');
@@ -89,6 +113,9 @@
         privateKeyPassphrase: get('s-privateKeyPassphrase'),
         remoteDeployDir: get('s-remoteDeployDir').trim(),
         remoteJavaBin: get('s-remoteJavaBin').trim() || 'java',
+        entryPort: Number(get('s-entryPort')) || 0,
+        pluginJavaBin: get('s-pluginJavaBin').trim() || 'java',
+        trustedProxyAddresses: get('s-trustedProxyAddresses').split(',').map((value) => value.trim()).filter(Boolean),
         customRestartCommand: get('s-customRestartCommand').trim(),
         customStopCommand: get('s-customStopCommand').trim()
       };
@@ -100,6 +127,7 @@
 
     function renderServers() {
       const isStatic = buildToolEl.value === 'STATIC';
+      const isPlugin = deploymentModeEl.value === 'REMOTE_PLUGIN';
       document.getElementById('server-count-label').textContent = String(serverRows.length);
 
       serversListEl.innerHTML = serverRows.map((s, idx) => {
@@ -178,11 +206,26 @@
           '      <label class="form-label">' + (isLocal ? '本地 Java 路径' : '远程 Java 路径') + ' (remoteJavaBin)</label>' +
           '      <input type="text" class="input mono s-remoteJavaBin" value="' + ui.escapeHtml(s.remoteJavaBin || 'java') + '" placeholder="java 或 /usr/local/jdk17/bin/java">' +
           '    </div>' +
-          '    <div class="form-group" style="grid-column:span 2;">' +
+          '    <div class="form-group' + (isPlugin ? '' : ' hidden') + '">' +
+          '      <label class="form-label">固定访问端口 (entryPort) <span class="required">*</span></label>' +
+          '      <input type="number" class="input mono s-entryPort" value="' + ui.escapeHtml(s.entryPort || '') + '" min="1024" max="65535" placeholder="例如 8080">' +
+          '      <span class="form-hint">由插件监听；业务内部端口自动分配。需确保端口可用。</span>' +
+          '    </div>' +
+          '    <div class="form-group' + (isPlugin ? '' : ' hidden') + '" style="grid-column:span 2;">' +
+          '      <label class="form-label">插件 Java 17+ 路径 (pluginJavaBin)</label>' +
+          '      <input type="text" class="input mono s-pluginJavaBin" value="' + ui.escapeHtml(s.pluginJavaBin || 'java') + '" placeholder="java 或 /usr/local/jdk17/bin/java">' +
+          '      <span class="form-hint">前端静态项目也需要 Java 运行常驻插件。</span>' +
+          '    </div>' +
+          '    <div class="form-group' + (isPlugin ? '' : ' hidden') + '" style="grid-column:span 3;">' +
+          '      <label class="form-label">可信 HTTPS 网关 IP（可选，逗号分隔）</label>' +
+          '      <input type="text" class="input mono s-trustedProxyAddresses" value="' + ui.escapeHtml((s.trustedProxyAddresses || []).join(', ')) + '" placeholder="例如 192.168.10.10, 192.168.10.11">' +
+          '      <span class="form-hint">使用已有 HTTPS 网关时填写其实际连接来源 IP，以保留 HTTPS 协议和主机信息；直接使用 HTTP 时留空。</span>' +
+          '    </div>' +
+          '    <div class="form-group' + (isPlugin ? ' hidden' : '') + '" style="grid-column:span 2;">' +
           '      <label class="form-label">自定义重启/重载命令 (customRestartCommand，可选)</label>' +
           '      <input type="text" class="input mono s-customRestartCommand" value="' + ui.escapeHtml(s.customRestartCommand || '') + '" placeholder="' + (isStatic ? '留空仅替换静态文件，或填 nginx -s reload' : '留空启用默认 PID 托管启停，或填 systemctl restart xxx') + '">' +
           '    </div>' +
-          '    <div class="form-group' + (isStatic ? ' hidden' : '') + '">' +
+          '    <div class="form-group' + (isStatic || isPlugin ? ' hidden' : '') + '">' +
           '      <label class="form-label">自定义停止命令 (customStopCommand，可选)</label>' +
           '      <input type="text" class="input mono s-customStopCommand" value="' + ui.escapeHtml(s.customStopCommand || '') + '" placeholder="留空按 app.pid 优雅停机">' +
           '    </div>' +
@@ -193,15 +236,13 @@
 
       serversListEl.querySelectorAll('.s-nodeType').forEach((sel) => {
         sel.addEventListener('change', (e) => {
-          const idx = Number(e.target.dataset.idx);
-          syncServerFromDom(idx);
+          syncAllServersFromDom();
           renderServers();
         });
       });
       serversListEl.querySelectorAll('.s-authType').forEach((sel) => {
         sel.addEventListener('change', (e) => {
-          const idx = Number(e.target.dataset.idx);
-          syncServerFromDom(idx);
+          syncAllServersFromDom();
           renderServers();
         });
       });
@@ -247,6 +288,7 @@
       }
       document.getElementById('f-name').value = data.name || '';
       buildToolEl.value = data.buildTool || 'MAVEN';
+      deploymentModeEl.value = data.deploymentMode || 'RESTART';
       document.getElementById('f-buildArgs').value = data.buildArgs !== undefined ? (data.buildArgs || '') : 'clean package -DskipTests';
       document.getElementById('f-offlineBuild').checked = Boolean(data.offlineBuild);
       document.getElementById('f-mavenSettingsPath').value = data.mavenSettingsPath || '';
@@ -256,6 +298,7 @@
       document.getElementById('f-jvmOpts').value = data.jvmOpts !== undefined ? (data.jvmOpts || '') : '-Xms256m -Xmx512m';
       document.getElementById('f-appArgs').value = data.appArgs || '';
       document.getElementById('f-healthCheckUrl').value = data.healthCheckUrl || '';
+      document.getElementById('f-readinessPath').value = data.readinessPath || '';
 
       serverRows = Array.isArray(data.remoteServers) && data.remoteServers.length > 0
         ? data.remoteServers.map((s, idx) => Object.assign(createEmptyServer(idx + 1), s))
@@ -271,6 +314,8 @@
         projectId: projectIdEl.value.trim(),
         name: document.getElementById('f-name').value.trim(),
         buildTool: tool,
+        deploymentMode: deploymentModeEl.value,
+        readinessPath: document.getElementById('f-readinessPath').value.trim(),
         buildArgs: tool === 'STATIC' ? '' : document.getElementById('f-buildArgs').value.trim(),
         offlineBuild: document.getElementById('f-offlineBuild').checked,
         mavenSettingsPath: document.getElementById('f-mavenSettingsPath').value.trim(),
@@ -292,8 +337,11 @@
           privateKeyPassphrase: s.privateKeyPassphrase || '',
           remoteDeployDir: s.remoteDeployDir,
           remoteJavaBin: s.remoteJavaBin || 'java',
-          customRestartCommand: s.customRestartCommand || '',
-          customStopCommand: s.customStopCommand || ''
+          entryPort: s.entryPort || 0,
+          pluginJavaBin: s.pluginJavaBin || 'java',
+          trustedProxyAddresses: s.trustedProxyAddresses || [],
+          customRestartCommand: deploymentModeEl.value === 'REMOTE_PLUGIN' ? '' : (s.customRestartCommand || ''),
+          customStopCommand: deploymentModeEl.value === 'REMOTE_PLUGIN' ? '' : (s.customStopCommand || '')
         }))
       };
     }
@@ -308,10 +356,17 @@
       if (!payload.remoteServers || payload.remoteServers.length === 0) {
         return '至少配置一个部署目标节点';
       }
+      if (payload.deploymentMode === 'REMOTE_PLUGIN' && payload.buildTool !== 'STATIC'
+          && (!payload.readinessPath.startsWith('/') || payload.readinessPath.startsWith('//'))) {
+        return '插件发布需要填写以 / 开头的就绪检查路径，例如 /actuator/health/readiness';
+      }
       for (let i = 0; i < payload.remoteServers.length; i++) {
         const s = payload.remoteServers[i];
         const tag = s.serverId || ('节点 #' + (i + 1));
         if (!s.remoteDeployDir) return '节点 [' + tag + '] 的 remoteDeployDir 不能为空';
+        if (payload.deploymentMode === 'REMOTE_PLUGIN' && (!Number.isInteger(s.entryPort) || s.entryPort < 1024 || s.entryPort > 65535)) {
+          return '节点 [' + tag + '] 的固定访问端口必须为 1024–65535';
+        }
         if (s.nodeType === 'LOCAL') {
           if (!s.remoteDeployDir.startsWith('/')) {
             return '本地节点 [' + tag + '] 的部署目录必须是本机绝对路径（以 / 开头）';
@@ -333,6 +388,8 @@
     // Presets
     const PRESETS = {
       'maven-single': {
+        deploymentMode: 'REMOTE_PLUGIN',
+        readinessPath: '/actuator/health/readiness',
         projectId: 'order-service',
         name: '订单核心服务',
         buildTool: 'MAVEN',
@@ -347,6 +404,8 @@
         }]
       },
       'maven-multi': {
+        deploymentMode: 'REMOTE_PLUGIN',
+        readinessPath: '/actuator/health/readiness',
         projectId: 'policy-admin',
         name: '保单中心-运营管理后台服务',
         buildTool: 'MAVEN',
@@ -363,6 +422,8 @@
         }]
       },
       'gradle': {
+        deploymentMode: 'REMOTE_PLUGIN',
+        readinessPath: '/actuator/health/readiness',
         projectId: 'billing-worker',
         name: '计费批处理服务',
         buildTool: 'GRADLE',
@@ -377,6 +438,7 @@
         }]
       },
       'static': {
+        deploymentMode: 'REMOTE_PLUGIN',
         projectId: 'demo-web',
         name: '前端管理后台静态站点',
         buildTool: 'STATIC',

@@ -2,6 +2,8 @@ package com.example.quickdeploy.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.validation.constraints.NotBlank;
+import java.util.ArrayList;
+import java.util.List;
 
 public class RemoteServerConfig {
 
@@ -65,6 +67,16 @@ public class RemoteServerConfig {
      * 自定义远程停止命令（可选，留空则自动按远程 app.pid 优雅停机）
      */
     private String customStopCommand;
+    private Integer entryPort;
+    private String pluginJavaBin = "java";
+    private List<String> trustedProxyAddresses = new ArrayList<>();
+
+    public Integer getEntryPort() { return entryPort; }
+    public void setEntryPort(Integer entryPort) { this.entryPort = entryPort; }
+    public String getPluginJavaBin() { return pluginJavaBin; }
+    public void setPluginJavaBin(String pluginJavaBin) { this.pluginJavaBin = pluginJavaBin; }
+    public List<String> getTrustedProxyAddresses() { return trustedProxyAddresses == null ? List.of() : trustedProxyAddresses; }
+    public void setTrustedProxyAddresses(List<String> addresses) { this.trustedProxyAddresses = addresses; }
 
     public String getServerId() {
         return serverId;

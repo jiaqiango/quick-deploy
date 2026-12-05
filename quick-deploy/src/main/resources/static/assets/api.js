@@ -288,6 +288,16 @@
       requestJson('POST', '/api/projects/' + encodeURIComponent(id) + '/restart', { query: serverId ? { serverId } : null }),
     getStatus: (id) =>
       requestJson('GET', '/api/projects/' + encodeURIComponent(id) + '/status'),
+    installPlugin: (id, serverId) =>
+      requestJson('POST', '/api/projects/' + encodeURIComponent(id) + '/plugin/install', {
+        query: serverId ? { serverId } : null
+      }),
+    getPluginStatus: (id) =>
+      requestJson('GET', '/api/projects/' + encodeURIComponent(id) + '/plugin/status'),
+    listDeployments: (id) =>
+      requestJson('GET', '/api/projects/' + encodeURIComponent(id) + '/deployments'),
+    getDeployment: (id, deploymentId) =>
+      requestJson('GET', '/api/projects/' + encodeURIComponent(id) + '/deployments/' + encodeURIComponent(deploymentId)),
     tailRuntimeLogs: (id, serverId, lines) =>
       requestJson('GET', '/api/projects/' + encodeURIComponent(id) + '/logs', {
         query: { serverId: serverId || undefined, lines: lines || getPrefs().logLines }

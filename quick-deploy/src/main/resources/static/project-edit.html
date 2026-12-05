@@ -85,6 +85,14 @@
               <input type="text" class="input mono" id="f-subModulePath" placeholder="例如 policy-admin（多模块工程自动追加 -pl xxx -am）">
               <span class="form-hint" id="hint-subModulePath">单模块项目留空；STATIC 模式可填静态目录子路径。</span>
             </div>
+            <div class="form-group full">
+              <label class="form-label" for="f-deploymentMode">发布方式</label>
+              <select class="select" id="f-deploymentMode">
+                <option value="REMOTE_PLUGIN">远程插件 · 不停机发布（推荐）</option>
+                <option value="RESTART">原有进程重启</option>
+              </select>
+              <span class="form-hint" id="deployment-mode-hint">目标机安装一个常驻插件，自动检查新版本、切换入口并等待旧请求完成。首次接入需调整访问入口。</span>
+            </div>
           </div>
         </div>
       </section>
@@ -137,9 +145,14 @@
               <label class="form-label" for="f-appArgs">应用启动参数 (appArgs)</label>
               <input type="text" class="input mono" id="f-appArgs" placeholder="例如 --spring.profiles.active=prod --server.port=8081">
             </div>
-            <div class="form-group full">
+            <div class="form-group full" id="grp-healthCheckUrl">
               <label class="form-label" for="f-healthCheckUrl">健康检查地址 (healthCheckUrl，预留)</label>
               <input type="text" class="input mono" id="f-healthCheckUrl" placeholder="例如 http://127.0.0.1:8081/actuator/health">
+            </div>
+            <div class="form-group full" id="grp-readinessPath">
+              <label class="form-label" for="f-readinessPath">就绪检查路径 <span class="required">*</span></label>
+              <input type="text" class="input mono" id="f-readinessPath" placeholder="例如 /actuator/health/readiness">
+              <span class="form-hint">填写应用实际提供、无需登录且就绪时返回 HTTP 200 的路径。插件自动使用候选实例端口检查；不需要填写主机和端口。</span>
             </div>
           </div>
         </div>

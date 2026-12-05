@@ -1,6 +1,7 @@
 package com.example.quickdeploy.model.dto;
 
 import com.example.quickdeploy.model.BuildTool;
+import com.example.quickdeploy.model.DeploymentMode;
 import com.example.quickdeploy.model.RemoteServerConfig;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -29,6 +30,13 @@ public class ProjectRequest {
     private String jvmOpts = "-Xms256m -Xmx512m";
     private String appArgs = "";
     private String healthCheckUrl;
+    private DeploymentMode deploymentMode = DeploymentMode.RESTART;
+    private String readinessPath;
+
+    public DeploymentMode getDeploymentMode() { return deploymentMode == null ? DeploymentMode.RESTART : deploymentMode; }
+    public void setDeploymentMode(DeploymentMode deploymentMode) { this.deploymentMode = deploymentMode; }
+    public String getReadinessPath() { return readinessPath; }
+    public void setReadinessPath(String readinessPath) { this.readinessPath = readinessPath; }
 
     @Valid
     @NotEmpty(message = "remoteServers cannot be empty; configure at least one target SSH/SFTP server")
