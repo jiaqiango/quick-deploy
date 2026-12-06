@@ -1,0 +1,7 @@
+{
+  "id": "git-mirror",
+  "version": "${plugin.version}",
+  "apiVersion": 1,
+  "apiPrefix": "/api/git-mirrors",
+  "entryPage": "git-mirrors.html"
+}

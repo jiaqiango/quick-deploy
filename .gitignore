@@ -4,6 +4,7 @@ target/
 
 # Runtime workspaces (sources, artifacts, logs, PIDs and local configuration)
 /workspaces/
+/console-plugins/
 /logs/
 *.log
 *.pid

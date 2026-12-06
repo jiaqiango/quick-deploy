@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script>
+    (function () {
+      var p = window.location.pathname || '/';
+      if (p !== '/' && !p.endsWith('/') && !/\.html?$/i.test(p)) {
+        var b = document.createElement('base');
+        b.href = window.location.origin + p + '/';
+        document.head.appendChild(b);
+      }
+    })();
+  </script>
+  <title>项目工作台 — Quick-Deploy</title>
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+  <header id="qd-topbar"></header>
+
+  <main class="container">
+    <p class="banner banner-info hidden" id="pw-legacy-note">此旧控制台项目保留为历史记录。业务插件更新请使用<a href="plugins.html">插件管理</a>。</p>
+    <div class="page-header">
+      <div class="page-title-wrap">
+        <div class="breadcrumb">
+          <a href="index.html">控制台总览</a>
+          <span>/</span>
+          <span>项目工作台</span>
+        </div>
+        <h1 class="page-title">
+          <span id="pw-title">加载项目中...</span>
+          <span id="pw-tool-badge"></span>
+        </h1>
+        <p class="page-subtitle" id="pw-subtitle"></p>
+      </div>
+      <div class="page-actions">
+        <select class="select" id="pw-project-select" style="width:auto;min-width:210px;" aria-label="切换项目"></select>
+        <button type="button" class="btn" id="btn-pw-refresh">刷新全部</button>
+        <a href="project-edit.html" class="btn" id="btn-pw-edit">编辑配置</a>
+      </div>
+    </div>
+
+    <div id="pw-banner"></div>
+
+    <!-- Summary Strip -->
+    <section class="kpi-grid" id="pw-summary-grid">
+      <div class="kpi-card">
+        <span class="kpi-label">最新源码版本</span>
+        <span class="kpi-value mono" style="font-size:18px;" id="pw-src-ver">-</span>
+        <span class="kpi-meta" id="pw-submod-meta">子模块: -</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">最新成功构建</span>
+        <span class="kpi-value mono" style="font-size:18px;" id="pw-latest-build">-</span>
+        <span class="kpi-meta" id="pw-build-args-meta">-</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">当前已部署构建</span>
+        <span class="kpi-value mono" style="font-size:18px;" id="pw-deployed-build">-</span>
+        <span class="kpi-meta" id="pw-nodes-meta">节点数: -</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">远程运行概览</span>
+        <span class="kpi-value" style="font-size:18px;" id="pw-runtime-badge"><span class="badge badge-neutral">未探测</span></span>
+        <span class="kpi-meta"><button type="button" class="btn btn-xs mt-1" id="btn-pw-quick-probe">立即 SSH 探测</button></span>
+      </div>
+    </section>
+
+    <!-- Tabs -->
+    <div class="tabs" id="pw-tabs">
+      <button type="button" class="tab-btn active" data-tab="release">发布与流水线</button>
+      <button type="button" class="tab-btn" data-tab="builds">构建历史与日志</button>
+      <button type="button" class="tab-btn" data-tab="runtime">远程状态与启停</button>
+      <button type="button" class="tab-btn" data-tab="logs">远程应用日志</button>
+    </div>
+
+    <!-- TAB 1: RELEASE & PIPELINE -->
+    <section class="tab-panel active" id="tab-release">
+      <div class="stack-lg">
+        <div class="card hidden" id="plugin-card">
+          <div class="card-header">
+            <h2 class="card-title">不停机部署插件</h2>
+            <div class="toolbar-group">
+              <button type="button" class="btn btn-sm" id="btn-plugin-status">检查插件</button>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-plugin-install">安装并启动插件</button>
+            </div>
+          </div>
+          <div class="card-body stack-md">
+            <p class="secondary" style="margin:0;">首次安装后，请将访问入口切换到配置的固定端口。后续发布自动检查新版本、切流并等待旧请求完成。</p>
+            <div id="plugin-status" aria-live="polite">点击“检查插件”查看各节点是否就绪。</div>
+            <div class="flex-between">
+              <strong>部署记录与进度</strong>
+              <button type="button" class="btn btn-xs" id="btn-deployments-refresh">刷新记录</button>
+            </div>
+            <div id="deployment-progress" aria-live="polite">暂无部署记录。</div>
+          </div>
+        </div>
+        <!-- One-Click Pipeline -->
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">模式 A：一键全链路发布 <code class="tag-code">POST /pipeline</code></h2>
+            <span class="muted" style="font-size:12.5px;" id="pipe-desc">上传 ZIP &rarr; 同步编译 &rarr; SFTP 上传 &rarr; SSH 远程重启</span>
+          </div>
+          <div class="card-body stack-md">
+            <div class="form-grid">
+              <div class="form-group">
+                <label class="form-label" for="pipe-version">源码版本号 (version，可选)</label>
+                <input type="text" class="input mono" id="pipe-version" placeholder="例如 v1.0.2（留空自动生成时间戳版本）">
+              </div>
+              <div class="form-group">
+                <label class="form-label">目标节点</label>
+                <input type="text" class="input" id="pipe-targets-readonly" readonly value="全部配置节点">
+              </div>
+            </div>
+
+            <div class="dropzone" id="pipe-dropzone">
+              <div id="pipe-icon"></div>
+              <div class="dropzone-title">点击选择或拖拽源码 / 静态包 (.zip) 到此处</div>
+              <div class="dropzone-sub" id="pipe-drop-hint">排除 .git / target / build / node_modules，单包限制 500MB</div>
+              <div id="pipe-file-label"></div>
+            </div>
+            <input type="file" id="pipe-file-input" accept=".zip" class="hidden">
+
+            <div class="progress-wrap" id="pipe-progress">
+              <div class="progress-bar-bg"><div class="progress-bar-fill"></div></div>
+              <div class="progress-meta"><span class="progress-left">准备中</span><span class="progress-right">0%</span></div>
+            </div>
+
+            <div class="flex-between">
+              <span class="form-hint">提示：全链路为同步阻塞执行，大型项目编译可能需要 15~120 秒，请耐心等待。</span>
+              <button type="button" class="btn btn-primary" id="btn-run-pipeline">执行一键全链路发布</button>
+            </div>
+
+            <div id="pipe-result"></div>
+          </div>
+        </div>
+
+        <!-- Step-by-Step Operations -->
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">模式 B：分步可控发布（上传源码 &rarr; 编译归档 &rarr; 定向 SFTP/SSH 部署）</h2>
+          </div>
+          <div class="card-body">
+            <div class="grid-3">
+              <!-- Step 1: Upload -->
+              <div class="server-block stack-md">
+                <div>
+                  <strong>步骤 1：上传源码包</strong>
+                  <div class="muted" style="font-size:12px;"><code class="tag-code">POST /upload</code></div>
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="up-version">版本号 (可选)</label>
+                  <input type="text" class="input mono" id="up-version" placeholder="例如 v1.0.1">
+                </div>
+                <div class="dropzone" id="up-dropzone" style="padding:14px;">
+                  <div class="dropzone-title" style="font-size:13px;">选择或拖拽 .zip</div>
+                  <div id="up-file-label"></div>
+                </div>
+                <input type="file" id="up-file-input" accept=".zip" class="hidden">
+                <div class="progress-wrap" id="up-progress">
+                  <div class="progress-bar-bg"><div class="progress-bar-fill"></div></div>
+                  <div class="progress-meta"><span class="progress-left"></span><span class="progress-right"></span></div>
+                </div>
+                <button type="button" class="btn btn-primary" id="btn-step-upload">仅上传源码</button>
+                <div id="up-result" style="font-size:12px;"></div>
+              </div>
+
+              <!-- Step 2: Build -->
+              <div class="server-block stack-md">
+                <div>
+                  <strong>步骤 2：触发编译归档</strong>
+                  <div class="muted" style="font-size:12px;"><code class="tag-code">POST /build</code></div>
+                </div>
+                <div class="form-group" id="grp-step-build-args">
+                  <label class="form-label" for="bld-custom-args">临时构建参数 (可选)</label>
+                  <input type="text" class="input mono" id="bld-custom-args" placeholder="留空使用项目默认 buildArgs">
+                </div>
+                <label class="check-row">
+                  <input type="checkbox" id="bld-async" checked>
+                  <span>异步后台编译并实时追踪日志</span>
+                </label>
+                <label class="check-row">
+                  <input type="checkbox" id="bld-auto-deploy">
+                  <span>编译成功后自动触发部署</span>
+                </label>
+                <button type="button" class="btn btn-primary" id="btn-step-build">开始编译打包</button>
+                <div id="bld-result" style="font-size:12px;"></div>
+              </div>
+
+              <!-- Step 3: Deploy -->
+              <div class="server-block stack-md">
+                <div>
+                  <strong>步骤 3：SFTP 上传并远程部署 / 回滚</strong>
+                  <div class="muted" style="font-size:12px;"><code class="tag-code">POST /deploy</code></div>
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="dep-build-id">选择构建版本 (buildId)</label>
+                  <select class="select mono" id="dep-build-id">
+                    <option value="">默认最新成功构建</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="dep-server-id">目标服务器节点 (可选灰度)</label>
+                  <select class="select mono" id="dep-server-id">
+                    <option value="">全部配置节点</option>
+                  </select>
+                </div>
+                <div class="form-group" id="grp-dep-jvm">
+                  <label class="form-label" for="dep-custom-jvm">临时 JVM 参数 (可选)</label>
+                  <input type="text" class="input mono" id="dep-custom-jvm" placeholder="留空使用项目默认 jvmOpts">
+                </div>
+                <div class="form-group" id="grp-dep-app">
+                  <label class="form-label" for="dep-custom-app">临时应用参数 (可选)</label>
+                  <input type="text" class="input mono" id="dep-custom-app" placeholder="留空使用项目默认 appArgs">
+                </div>
+                <button type="button" class="btn btn-success" id="btn-step-deploy">执行部署 / 回滚</button>
+                <div id="dep-result" style="font-size:12px;"></div>
+              </div>
+            </div>
+
+            <div id="async-build-monitor" class="mt-3 hidden">
+              <div class="flex-between mb-2">
+                <strong id="async-build-title">实时编译追踪</strong>
+                <button type="button" class="btn btn-xs" id="btn-stop-build-poll">停止自动刷新</button>
+              </div>
+              <div class="terminal">
+                <div class="terminal-toolbar">
+                  <span class="mono" style="font-size:12px;" id="async-build-meta">-</span>
+                  <button type="button" class="btn btn-xs" id="btn-copy-async-log">复制日志</button>
+                </div>
+                <div class="terminal-body" id="async-build-log-body" style="max-height:320px;"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: BUILDS & BUILD LOGS -->
+    <section class="tab-panel" id="tab-builds">
+      <div class="stack-lg">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">历史构建记录 (<span id="builds-count">0</span>)</h2>
+            <button type="button" class="btn btn-sm" id="btn-refresh-builds">刷新构建列表</button>
+          </div>
+          <div class="card-body" style="padding:0;">
+            <div class="table-wrap" style="border:none;border-radius:0;">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>构建号 (buildId)</th>
+                    <th>源码版本</th>
+                    <th>状态</th>
+                    <th>产物文件</th>
+                    <th>耗时 / 退出码</th>
+                    <th>开始时间</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody id="builds-tbody">
+                  <tr><td colspan="7" class="muted" style="text-align:center;padding:24px;">加载中...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="card hidden" id="build-log-card">
+          <div class="card-header">
+            <h2 class="card-title">编译日志查看 — <span class="mono" id="bl-title-id"></span></h2>
+            <div class="toolbar-group">
+              <select class="select" id="bl-lines" style="width:auto;">
+                <option value="100">末尾 100 行</option>
+                <option value="200" selected>末尾 200 行</option>
+                <option value="500">末尾 500 行</option>
+                <option value="1000">末尾 1000 行</option>
+                <option value="2000">末尾 2000 行</option>
+              </select>
+              <button type="button" class="btn btn-sm" id="btn-bl-refresh">刷新</button>
+            </div>
+          </div>
+          <div class="card-body">
+            <div id="bl-detail-meta" class="mb-2" style="font-size:12.5px;"></div>
+            <div class="terminal">
+              <div class="terminal-toolbar">
+                <div class="toolbar-group">
+                  <input type="search" class="input" id="bl-filter" placeholder="过滤关键字 (如 ERROR)..." style="width:220px;padding:4px 8px;background:#0f172a;color:#e2e8f0;border-color:#334155;">
+                  <label class="check-row" style="color:#cbd5e1;font-size:12px;">
+                    <input type="checkbox" id="bl-wrap"> 自动换行
+                  </label>
+                  <label class="check-row" style="color:#cbd5e1;font-size:12px;">
+                    <input type="checkbox" id="bl-auto"> 自动追踪 (3s)
+                  </label>
+                </div>
+                <div class="toolbar-group">
+                  <button type="button" class="btn btn-xs" id="btn-bl-copy">复制</button>
+                  <button type="button" class="btn btn-xs" id="btn-bl-download">下载 .log</button>
+                </div>
+              </div>
+              <div class="terminal-body" id="bl-body"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: RUNTIME STATUS & OPS -->
+    <section class="tab-panel" id="tab-runtime">
+      <div class="stack-md">
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <button type="button" class="btn btn-primary" id="btn-rt-refresh">立即 SSH 探测状态</button>
+            <button type="button" class="btn" id="btn-rt-restart-all">重启全部节点</button>
+            <button type="button" class="btn btn-outline-danger" id="btn-rt-stop-all">停止全部节点</button>
+          </div>
+          <div class="toolbar-group">
+            <label class="check-row">
+              <input type="checkbox" id="rt-auto-poll">
+              <span>每 10 秒自动探测状态</span>
+            </label>
+            <span class="muted" id="rt-checked-at" style="font-size:12px;"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-body" style="padding:0;">
+            <div class="table-wrap" style="border:none;border-radius:0;">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>节点 / 主机</th>
+                    <th>运行状态</th>
+                    <th>PID / 运行时长</th>
+                    <th>已部署构建号</th>
+                    <th>启动命令 / 状态信息</th>
+                    <th>节点操作</th>
+                  </tr>
+                </thead>
+                <tbody id="rt-tbody">
+                  <tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">点击“立即 SSH 探测状态”查看远程节点实时状态。</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: REMOTE APPLICATION LOGS -->
+    <section class="tab-panel" id="tab-logs">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">远程服务器应用日志 <span class="muted mono" id="rl-path-hint" style="font-size:12px;font-weight:400;"></span></h2>
+          <div class="toolbar-group">
+            <select class="select mono" id="rl-server" style="width:auto;min-width:170px;"></select>
+            <select class="select" id="rl-lines" style="width:auto;">
+              <option value="100">末尾 100 行</option>
+              <option value="200" selected>末尾 200 行</option>
+              <option value="500">末尾 500 行</option>
+              <option value="1000">末尾 1000 行</option>
+              <option value="2000">末尾 2000 行</option>
+            </select>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-rl-fetch">拉取日志</button>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="terminal">
+            <div class="terminal-toolbar">
+              <div class="toolbar-group">
+                <input type="search" class="input" id="rl-filter" placeholder="高亮/过滤日志关键字..." style="width:220px;padding:4px 8px;background:#0f172a;color:#e2e8f0;border-color:#334155;">
+                <label class="check-row" style="color:#cbd5e1;font-size:12px;">
+                  <input type="checkbox" id="rl-wrap"> 自动换行
+                </label>
+                <label class="check-row" style="color:#cbd5e1;font-size:12px;">
+                  <input type="checkbox" id="rl-auto"> 自动刷新 (5s)
+                </label>
+              </div>
+              <div class="toolbar-group">
+                <span class="muted" id="rl-updated-at" style="font-size:11.5px;"></span>
+                <button type="button" class="btn btn-xs" id="btn-rl-copy">复制</button>
+                <button type="button" class="btn btn-xs" id="btn-rl-download">下载 .log</button>
+              </div>
+            </div>
+            <div class="terminal-body" id="rl-body">
+              <div class="muted">点击右上角“拉取日志”通过 SSH 实时查看远程日志文件。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script defer src="assets/api.js"></script>
+  <script defer src="assets/ui.js"></script>
+  <script defer src="{{PLUGIN_ASSETS}}/assets/deploy-api.js"></script>
+  <script defer src="{{PLUGIN_ASSETS}}/assets/page-project.js"></script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 {
   "projectId": "quick-deploy",
-  "name": "Quick-Deploy 自身（本机自更新）",
+  "name": "Quick-Deploy 宿主入口（节点守护进程引导）",
   "buildTool": "MAVEN",
   "buildArgs": "clean package -DskipTests",
   "offlineBuild": false,

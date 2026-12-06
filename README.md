@@ -20,7 +20,7 @@ cd /opt/apps/quick-deploy
 bash start.sh start
 ```
 
-发行目录包含控制台 JAR、`start.sh` 和 `plugins/quick-deploy-remote-plugin.jar`。控制台通过 `quick-deploy.remote-plugin-jar` 指定插件包，默认值为 `./plugins/quick-deploy-remote-plugin.jar`。单独执行根目录 `mvn package` 仍只构建原有控制台 JAR。
+发行目录包含 `quick-deploy-console.jar`、`start.sh`、三个业务插件的初始版本包（`bootstrap-plugins/`）和节点守护进程（`plugins/quick-deploy-remote-plugin.jar`）。宿主先启动固定入口，再加载业务插件。根目录 `mvn package` 构建宿主和业务插件。完整发行包由 `package-dist.sh` 打包。
 
 在页面新建项目时选择“远程插件 · 不停机发布”，填写目标节点和固定访问端口，Java 项目还需填写实际可用的就绪检查路径。保存后进入项目工作台，依次操作“安装并启动插件”“检查插件”“发布”。部署记录会自动显示候选启动、检查、切流和排空阶段。
 
@@ -479,29 +479,43 @@ Oracle 连接测试和默认查询使用 `SELECT 1 FROM DUAL`，每次操作先�
 
 ---
 
-## 七、Quick-Deploy 控制台自身不停机更新
+## 七、控制台业务插件热更
 
-控制台使用独立插件持有固定入口，项目配置需设置 `consoleSelfUpdate: true`、`deploymentMode: "REMOTE_PLUGIN"`，并且仅配置一个 `LOCAL` Java 节点。示例见 `self-update/project-config.example.json`。
+控制台宿主负责固定入口、鉴权、导航与插件管理。远程部署、数据库查询和 Git 摆渡分别运行在同一 JVM 内的独立 Spring MVC 上下文中。部署节点上的 `remote-plugin` 继续通过 SSH/SFTP 管理目标应用的发布与切流。宿主可以在业务插件目录为空时启动。
 
-首次从旧版 `start.sh/java -jar` 接入，需要安排一次迁移窗口：
+| 插件 ID | 页面 | 现有 API |
+| --- | --- | --- |
+| `deploy` | `/projects.html`、`/project.html`、`/project-edit.html` | `/api/projects` |
+| `database` | `/databases.html` | `/api/databases` |
+| `git-mirror` | `/git-mirrors.html` | `/api/git-mirrors` |
 
-1. 构建并解压完整发行包，保留原有 `workspaces` 和外部配置；修改示例中的部署目录、绝对工作区路径、Java 路径和入口端口。原有 token、Maven settings 等启动参数应写入配置的 `appArgs`。
-2. 使用原来的 `start.sh stop` 停止旧控制台，确认入口端口空闲。该步骤仅用于首次迁移。
-3. 运行下面的命令，由独立插件启动第一份受管控制台。
+### 构建、启用和回滚
 
 ```bash
-cd /opt/apps/quick-deploy
-bash self-update/start-console.sh \
-  /opt/apps/quick-deploy/self-update/project-config.example.json \
-  /opt/apps/quick-deploy/quick-deploy-1.0.0.jar
+mvn -pl database-plugin -am -Dplugin.version=1.0.1 package
 ```
 
-默认插件目录为运行账号的 `~/.quick-deploy/remote-plugin`；如需自定义插件目录，可在项目 JSON 的 `appArgs` 中配置 `--quick-deploy.remote-plugin-home=/绝对路径`（`start-console.sh` 会自动读取该参数，也可在执行 `start-console.sh` 时通过 `QUICK_DEPLOY_PLUGIN_HOME` 或 `--quick-deploy.remote-plugin-home=...` 传入）。路径须为绝对路径且不超过 87 字节（Unix Domain Socket 限制）；若控制台已在运行，修改插件目录需在维护窗口先停止旧插件再重新执行 `start-console.sh`。之后通过固定入口（示例 `http://服务器IP:9090`）进入控制台，导入同一份项目 JSON。
+上传 `database-plugin/target/database-plugin-bundle.zip`。其他插件对应 `deploy-plugin` 和 `git-mirror-plugin` 模块，包内的 `plugin.json` 声明版本。使用新版本号发布有变化的内容。活动指针和历史版本存储在 `quick-deploy.console-plugins-dir`（默认 `./console-plugins`）。初装时宿主从 `quick-deploy.console-plugin-seed-dir`（默认 `./bootstrap-plugins`）加载尚未启用的发行版。
 
-后续通过这个项目的上传、构建、发布或 pipeline 更新控制台，**不再使用 `start.sh restart` 或旧 `handover.sh`**。自身更新接口返回 `STARTING` 和部署编号，表示任务已受理；在部署记录中查询最终结果。
+在宿主配置中设置独立的 `quick-deploy.plugin-admin-token`，打开 `/plugins.html`，上传可信的内部版本包，再选择该版本启用。选择已安装的旧版本即可回滚。业务请求继续使用原有的 `X-Deploy-Token`。管理 API 的写操作还需要 `X-Plugin-Admin-Token`，管理员令牌留空时管理 API 仅供查看。
 
-新控制台启动期间只提供静态页面与内部就绪检查，不执行 API 或定时扫描。插件先在切流前观察候选健康，再暂停旧实例的定时扫描、切换入口、等待旧实例请求及排队/运行中的异步构建结束，随后激活新控制台并停止旧实例。新实例的 API 请求在交接期间等待激活；若旧任务较长，接口响应也会等待，旧任务不会因超过普通排空超时被强杀。启动失败时旧实例继续服务。
+- `GET /api/console/plugins` 查询活动版本、已安装版本和操作进度。
+- `POST /api/console/plugins/{id}/versions` 上传 multipart 字段 `file`。相同版本和内容可以重复提交。
+- `POST /api/console/plugins/{id}/activate` 提交 `{"version":"1.0.1"}`。HTTP 202 表示任务已受理，最终结果以查询状态为准。
 
-控制台自身更新沿用原实例的绝对工作区路径、API token 和插件位置。旧任务完成后，新实例从同一工作区读取构建及部署记录。业务项目以 LOCAL 节点运行的其他进程不会因控制台退出被按目录批量停止。
+候选版本通过装载和接口校验后，宿主在旧版的 HTTP 请求、排队构建、运行中的构建和定时任务全部完成时切换。期间活动旧版继续服务，管理页显示“等待旧版空闲”。候选装载失败时保留原活动版本。各版本的页面资源按版本号访问。Spring、JDBC 驱动和 JGit 属于固定运行库，随宿主在维护窗口升级。
 
-插件升级与插件进程本身故障仍需要维护窗口；本次控制台更新不能同时重启插件。若已安装旧版插件，首次接入前需在迁移窗口停止旧插件并安装本发行包的插件，确认没有正在进行的发布任务。
+### 从旧一体控制台迁移
+
+首次迁移需要维护窗口。暂停新的发布和导入，等旧控制台请求与后台任务结束。保留原有 `workspaces`、远程节点归档、原 JAR 和启动配置。新宿主继续使用原绝对工作区和 `quick-deploy.api-token`，业务数据仍按原格式读取。标记了 `consoleSelfUpdate: true` 的旧项目在远程部署插件中保留历史记录。
+
+- **旧控制台直接监听端口**。按原启动方式停止旧进程，确认端口已释放后，以同一用户和原参数执行新发行目录的 `bash start.sh start`。若 `start.env` 显式指定了旧 `JAR`，将其指向 `quick-deploy-console.jar`。
+- **旧入口由节点守护进程监听**。保留该守护进程和原项目键。用它的 `ctl` 对旧控制台项目单独执行 `{"action":"stop","projectKey":"<原项目键>"}`，确认旧实例已排空，状态为 `STOPPED`。原项目键可从插件目录下 `projects/` 的相应项目文件名取得。然后用原引导配置和新宿主 JAR 接入已有入口：
+
+```bash
+bash self-update/start-console.sh /绝对路径/原引导配置.json /绝对路径/quick-deploy-console.jar
+```
+
+引导配置须沿用原项目 ID、部署目录、入口端口和插件目录，以复用同一个监听入口。配置仅供节点守护进程启动宿主。若发行文件放在另一个目录，请在引导配置的 `appArgs` 中指定 `quick-deploy.console-plugin-seed-dir` 和 `quick-deploy.console-plugins-dir` 的绝对路径，并保留原工作区参数。
+
+检查控制台首页、插件管理和各插件状态。首次迁移失败时，用原启动方式和保留的旧 JAR 恢复入口。完成迁移后，业务版本通过插件管理页发布或回滚。

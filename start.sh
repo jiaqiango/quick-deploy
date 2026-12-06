@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Quick-Deploy 应用启停脚本：start / stop / restart / status
+# Quick-Deploy 控制台宿主启停脚本
 # 目录约定与服务内置托管模式一致：PID 写 run/app.pid，日志写 logs/app.log。
 set -uo pipefail
 
@@ -23,14 +23,10 @@ LOG_FILE="$LOG_DIR/app.log"
 
 resolve_jar() {
     [ -n "${JAR:-}" ] && { echo "$JAR"; return 0; }
-    local dir cand
-    # 依次匹配：部署机布局(jar 与脚本同目录) -> 源码构建布局(target/) -> quick-deploy 部署布局(releases/*/)
-    for dir in "$APP_HOME" "$APP_HOME/target"; do
-        cand=$(ls -1t "$dir"/quick-deploy-*.jar 2>/dev/null | grep -vE -- '-sources\.jar$|\.original$' | head -n1)
-        [ -n "$cand" ] && { echo "$cand"; return 0; }
+    local candidate
+    for candidate in "$APP_HOME/quick-deploy-console.jar" "$APP_HOME/console-host/target/quick-deploy-console.jar"; do
+        [ -f "$candidate" ] && { echo "$candidate"; return 0; }
     done
-    cand=$(ls -1t "$APP_HOME"/releases/*/quick-deploy-*.jar 2>/dev/null | grep -vE -- '-sources\.jar$|\.original$' | head -n1)
-    [ -n "$cand" ] && { echo "$cand"; return 0; }
     return 1
 }
 
@@ -50,7 +46,7 @@ do_start() {
     if pid_alive "$cur"; then
         echo "已在运行 (pid=$cur)，无需重复启动。"; return 0
     fi
-    jar="$(resolve_jar)" || { echo "[FATAL] 找不到可执行 jar，请设置 JAR=/path/to/quick-deploy-x.y.z.jar"; exit 1; }
+    jar="$(resolve_jar)" || { echo "[FATAL] 找不到 quick-deploy-console.jar，请先构建发行包或设置 JAR"; exit 1; }
     { [ -x "$JAVA_BIN" ] || command -v "$JAVA_BIN" >/dev/null 2>&1; } \
         || { echo "[FATAL] 找不到 java：$JAVA_BIN（用 JAVA_BIN 或 start.env 指定，如 /usr/local/jdk17/bin/java）"; exit 1; }
     mkdir -p "$RUN_DIR" "$LOG_DIR"

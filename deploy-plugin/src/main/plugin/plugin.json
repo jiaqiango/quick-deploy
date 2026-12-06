@@ -1,0 +1,7 @@
+{
+  "id": "deploy",
+  "version": "${plugin.version}",
+  "apiVersion": 1,
+  "apiPrefix": "/api/projects",
+  "entryPage": "projects.html"
+}

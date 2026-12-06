@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# One-time migration/startup; subsequent console updates use its normal project pipeline.
+# Bootstrap the console host behind a target-node daemon that owns the existing entry port.
 set -euo pipefail
 CONSOLE_SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CONSOLE_DEPLOY_DIR="$(cd -- "$CONSOLE_SCRIPT_DIR/.." && pwd)"
-CONSOLE_CONFIG="${1:?Usage: bash self-update/start-console.sh /absolute/project.json /absolute/quick-deploy.jar [--quick-deploy.remote-plugin-home=PATH]}"
+CONSOLE_CONFIG="${1:?Usage: bash self-update/start-console.sh /absolute/project.json /absolute/quick-deploy-console.jar [--quick-deploy.remote-plugin-home=PATH]}"
 CONSOLE_JAR="${2:?Provide the initial console JAR path}"
 shift 2
 [ -f "$CONSOLE_CONFIG" ] || { echo "Missing project config: $CONSOLE_CONFIG" >&2; exit 1; }
@@ -62,19 +62,24 @@ echo "Using plugin home: $CONSOLE_PLUGIN_HOME"
 umask 077
 mkdir -p "$CONSOLE_PLUGIN_HOME"
 chmod 700 "$CONSOLE_PLUGIN_HOME"
-CONSOLE_HASH="$(sha256sum "$CONSOLE_PLUGIN_SOURCE" | cut -d ' ' -f 1)"
-CONSOLE_PLUGIN_JAR="$CONSOLE_PLUGIN_HOME/plugin-$CONSOLE_HASH.jar"
-[ -f "$CONSOLE_PLUGIN_JAR" ] || cp "$CONSOLE_PLUGIN_SOURCE" "$CONSOLE_PLUGIN_JAR"
 CONSOLE_PING="$(mktemp "$CONSOLE_PLUGIN_HOME/ping-XXXXXX.json")"
 trap 'rm -f "$CONSOLE_PING"' EXIT
 printf '%s' '{"action":"ping"}' > "$CONSOLE_PING"
-if "$CONSOLE_JAVA" -jar "$CONSOLE_PLUGIN_JAR" ctl --home "$CONSOLE_PLUGIN_HOME" --request "$CONSOLE_PING" >/dev/null 2>&1; then
-    [ -f "$CONSOLE_PLUGIN_HOME/current.jar.path" ] && [ "$(cat "$CONSOLE_PLUGIN_HOME/current.jar.path")" = "$CONSOLE_PLUGIN_JAR" ] || {
-        echo 'A different plugin is running. Upgrade the plugin in a maintenance window first.' >&2; exit 1;
+CONSOLE_PLUGIN_JAR=""
+if [ -f "$CONSOLE_PLUGIN_HOME/current.jar.path" ]; then
+    CONSOLE_PLUGIN_JAR="$(cat "$CONSOLE_PLUGIN_HOME/current.jar.path")"
+    [[ "$CONSOLE_PLUGIN_JAR" == "$CONSOLE_PLUGIN_HOME"/plugin-*.jar && -f "$CONSOLE_PLUGIN_JAR" ]] || {
+        echo 'Cannot find the installed target-node daemon JAR. Check current.jar.path.' >&2; exit 1;
     }
+fi
+if "$CONSOLE_JAVA" -jar "$CONSOLE_PLUGIN_SOURCE" ctl --home "$CONSOLE_PLUGIN_HOME" --request "$CONSOLE_PING" >/dev/null 2>&1; then
+    [ -n "$CONSOLE_PLUGIN_JAR" ] || { echo 'Running daemon has no current.jar.path.' >&2; exit 1; }
 else
-    printf '%s' "$CONSOLE_PLUGIN_JAR" > "$CONSOLE_PLUGIN_HOME/current.jar.path.tmp"
-    mv "$CONSOLE_PLUGIN_HOME/current.jar.path.tmp" "$CONSOLE_PLUGIN_HOME/current.jar.path"
+    if [ -z "$CONSOLE_PLUGIN_JAR" ]; then
+        CONSOLE_HASH="$(sha256sum "$CONSOLE_PLUGIN_SOURCE" | cut -d ' ' -f 1)"
+        CONSOLE_PLUGIN_JAR="$CONSOLE_PLUGIN_HOME/plugin-$CONSOLE_HASH.jar"
+        [ -f "$CONSOLE_PLUGIN_JAR" ] || cp "$CONSOLE_PLUGIN_SOURCE" "$CONSOLE_PLUGIN_JAR"
+    fi
     if command -v setsid >/dev/null 2>&1; then
         ( cd "$CONSOLE_DEPLOY_DIR" && exec setsid "$CONSOLE_JAVA" -jar "$CONSOLE_PLUGIN_JAR" daemon --home "$CONSOLE_PLUGIN_HOME" ) </dev/null >>"$CONSOLE_PLUGIN_HOME/daemon.log" 2>&1 &
     else
@@ -86,6 +91,8 @@ else
         sleep 0.3
     done
     "$CONSOLE_READY" || { echo "Plugin failed to start; inspect $CONSOLE_PLUGIN_HOME/daemon.log" >&2; exit 1; }
+    printf '%s' "$CONSOLE_PLUGIN_JAR" > "$CONSOLE_PLUGIN_HOME/current.jar.path.tmp"
+    mv "$CONSOLE_PLUGIN_HOME/current.jar.path.tmp" "$CONSOLE_PLUGIN_HOME/current.jar.path"
 fi
 "$CONSOLE_JAVA" -jar "$CONSOLE_PLUGIN_JAR" bootstrap-console --home "$CONSOLE_PLUGIN_HOME" --request "$CONSOLE_CONFIG" --jar "$CONSOLE_JAR"
-echo 'Console is ready behind its configured entryPort. Import the same project JSON in the console; subsequent releases use the normal pipeline.'
+echo 'Console host is ready behind its configured entryPort. Open plugins.html to manage console plugin versions.'

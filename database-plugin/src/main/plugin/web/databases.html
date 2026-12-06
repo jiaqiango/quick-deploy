@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>数据库查询 — Quick-Deploy</title>
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+  <header id="qd-topbar"></header>
+  <main class="container">
+    <div class="page-header">
+      <div class="page-title-wrap">
+        <div class="breadcrumb"><a href="index.html">控制台总览</a><span>/</span><span>数据库查询</span></div>
+        <h1 class="page-title">数据库连接与查询</h1>
+        <p class="page-subtitle">连接 MySQL / PostgreSQL / Oracle，浏览表和视图，使用只读 SQL 查询数据。</p>
+      </div>
+      <div class="page-actions"><button type="button" class="btn" id="db-refresh">刷新连接</button></div>
+    </div>
+    <div id="db-banner" role="status" aria-live="polite"></div>
+    <div class="database-layout">
+      <aside class="stack-lg">
+        <section class="card">
+          <div class="card-header"><h2 class="card-title">数据库连接</h2></div>
+          <div class="card-body stack-md">
+            <label class="form-label" for="db-select">选择连接</label>
+            <select class="select" id="db-select"><option value="">加载中…</option></select>
+            <div class="form-hint mono" id="db-summary"></div>
+            <div class="toolbar-group">
+              <button type="button" class="btn btn-sm btn-primary" id="db-new">新增</button>
+              <button type="button" class="btn btn-sm" id="db-edit" disabled>编辑</button>
+              <button type="button" class="btn btn-sm btn-outline-danger" id="db-delete" disabled>删除</button>
+            </div>
+          </div>
+        </section>
+        <section class="card hidden" id="db-form-card">
+          <div class="card-header"><h2 class="card-title" id="db-form-title">新增连接</h2></div>
+          <form class="card-body stack-md" id="db-form">
+            <div class="form-group"><label class="form-label" for="db-id">连接 ID</label><input class="input mono" id="db-id" required pattern="[a-zA-Z0-9_\-]{2,64}" maxlength="64" placeholder="例如 order-db"><span class="form-hint">2–64 位字母、数字、下划线或连字符。</span></div>
+            <div class="form-group"><label class="form-label" for="db-name">连接名称</label><input class="input" id="db-name" required maxlength="100" placeholder="例如 订单只读库"></div>
+            <div class="form-group"><label class="form-label" for="db-type">数据库类型</label><select class="select" id="db-type"><option value="MYSQL">MySQL</option><option value="POSTGRESQL">PostgreSQL</option><option value="ORACLE">Oracle</option></select></div>
+            <div class="form-group"><label class="form-label" for="db-host">主机地址</label><input class="input mono" id="db-host" required maxlength="253" placeholder="192.168.1.10"></div>
+            <div class="form-group"><label class="form-label" for="db-port">端口</label><input class="input mono" id="db-port" type="number" required min="1" max="65535" value="3306"></div>
+            <div class="form-group"><label class="form-label" for="db-database" id="db-database-label">数据库名</label><input class="input mono" id="db-database" required maxlength="128"><span class="form-hint" id="db-database-hint"></span></div>
+            <div class="form-group"><label class="form-label" for="db-username">用户名</label><input class="input mono" id="db-username" required maxlength="128" autocomplete="off" placeholder="数据库只读账号"></div>
+            <div class="form-group"><label class="form-label" for="db-password">密码</label><input class="input mono" id="db-password" type="password" maxlength="4096" autocomplete="new-password"><span class="form-hint" id="db-password-hint">密码保存在服务端，不会返回至浏览器。</span></div>
+            <label class="hidden" id="db-clear-wrap"><input type="checkbox" id="db-clear-password"> 清空已保存的密码</label>
+            <div id="db-form-status" role="status" aria-live="polite"></div>
+            <div class="toolbar-group">
+              <button type="button" class="btn btn-sm" id="db-test">测试连接</button>
+              <button type="submit" class="btn btn-sm btn-primary" id="db-save">保存</button>
+              <button type="button" class="btn btn-sm" id="db-cancel">取消</button>
+            </div>
+          </form>
+        </section>
+        <section class="card">
+          <div class="card-header"><h2 class="card-title">表与视图 <span class="muted" id="db-table-count"></span></h2><button type="button" class="btn btn-sm" id="db-tables-refresh" disabled>刷新</button></div>
+          <div class="card-body stack-md">
+            <label class="form-label" for="db-table-filter">筛选表名或 Schema</label>
+            <input class="input" id="db-table-filter" type="search" placeholder="输入关键字筛选">
+            <div class="database-table-list stack-sm" id="db-tables"><span class="muted">请选择数据库连接。</span></div>
+          </div>
+        </section>
+      </aside>
+      <section class="stack-lg database-workspace">
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">SQL 查询</h2><span class="badge badge-info">只读</span></div>
+          <div class="card-body stack-md">
+            <p class="form-hint" style="margin:0;">请使用数据库只读账号。支持 JOIN、子查询、CTE、UNION、窗口函数及 Oracle 层次 / PIVOT 查询；每次执行单条只读 SQL。查询超时 30 秒，最多返回 1000 行。</p>
+            <label class="form-label" for="db-sql">SQL 语句</label>
+            <textarea class="textarea mono database-sql" id="db-sql" rows="8" maxlength="50000" spellcheck="false" placeholder="SELECT * FROM your_table">SELECT 1</textarea>
+            <div class="toolbar">
+              <div class="toolbar-group"><label class="form-label" for="db-max-rows">返回上限</label><select class="select" id="db-max-rows" style="width:auto;"><option value="50">50 行</option><option value="200" selected>200 行</option><option value="500">500 行</option><option value="1000">1000 行</option></select></div>
+              <button type="button" class="btn btn-primary" id="db-run" disabled>执行查询</button>
+            </div>
+            <span class="form-hint">Ctrl / ⌘ + Enter 执行。点击左侧表名可预览数据。长字段和过大的结果会截断。</span>
+          </div>
+        </div>
+        <section class="card">
+          <div class="card-header"><h2 class="card-title">查询结果</h2><span class="form-hint" id="db-result-summary" aria-live="polite"></span></div>
+          <div id="db-result" aria-live="polite"><div class="empty-state"><h3>准备查询</h3><p>新增连接后，选择一张表或输入 SQL 开始查询。</p></div></div>
+        </section>
+      </section>
+    </div>
+  </main>
+  <script defer src="assets/api.js"></script>
+  <script defer src="assets/ui.js"></script>
+  <script defer src="{{PLUGIN_ASSETS}}/assets/database-api.js"></script>
+  <script defer src="{{PLUGIN_ASSETS}}/assets/page-databases.js"></script>
+</body>
+</html>

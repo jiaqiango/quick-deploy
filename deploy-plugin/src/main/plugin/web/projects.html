@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script>
+    (function () {
+      var p = window.location.pathname || '/';
+      if (p !== '/' && !p.endsWith('/') && !/\.html?$/i.test(p)) {
+        var b = document.createElement('base');
+        b.href = window.location.origin + p + '/';
+        document.head.appendChild(b);
+      }
+    })();
+  </script>
+  <title>Quick-Deploy — 内网构建与远程部署控制台</title>
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+  <header id="qd-topbar"></header>
+
+  <main class="container">
+    <div class="page-header">
+      <div class="page-title-wrap">
+        <h1 class="page-title">发布控制台总览</h1>
+        <p class="page-subtitle">统一管理源码上传、Maven/Gradle 编译、STATIC 静态包分发和 SSH 远程启停。</p>
+      </div>
+      <div class="page-actions">
+        <button type="button" class="btn" id="btn-refresh-all">刷新数据</button>
+        <button type="button" class="btn" id="btn-probe-all">探测全部运行状态</button>
+        <a href="project-edit.html" class="btn btn-primary">+ 新建项目</a>
+      </div>
+    </div>
+
+    <div id="dashboard-banner"></div>
+
+    <section class="kpi-grid" aria-label="关键指标">
+      <div class="kpi-card">
+        <span class="kpi-label">已注册项目</span>
+        <span class="kpi-value" id="kpi-projects">-</span>
+        <span class="kpi-meta" id="kpi-projects-sub">加载中...</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">目标服务器节点</span>
+        <span class="kpi-value" id="kpi-servers">-</span>
+        <span class="kpi-meta" id="kpi-servers-sub">SFTP / SSH 托管目标</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">运行状态探测</span>
+        <span class="kpi-value" id="kpi-running">-</span>
+        <span class="kpi-meta" id="kpi-running-sub">点击“探测”检查远程进程</span>
+      </div>
+    </section>
+
+    <div class="toolbar">
+      <div class="toolbar-group">
+        <div class="search-box">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input type="search" class="input" id="search-input" placeholder="搜索项目 ID、名称、子模块或服务器 IP...">
+        </div>
+        <div class="seg-group" id="tool-filter">
+          <button type="button" class="seg-btn active" data-tool="ALL">全部</button>
+          <button type="button" class="seg-btn" data-tool="MAVEN">MAVEN</button>
+          <button type="button" class="seg-btn" data-tool="GRADLE">GRADLE</button>
+          <button type="button" class="seg-btn" data-tool="STATIC">STATIC</button>
+        </div>
+      </div>
+      <div class="toolbar-group">
+        <div class="seg-group" id="view-switch">
+          <button type="button" class="seg-btn active" data-view="cards">卡片视图</button>
+          <button type="button" class="seg-btn" data-view="table">列表视图</button>
+        </div>
+      </div>
+    </div>
+
+    <section id="projects-container">
+      <div class="card">
+        <div class="empty-state">
+          <span class="spinner"></span>
+          <p class="mt-2">正在加载项目列表...</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script defer src="assets/api.js"></script>
+  <script defer src="assets/ui.js"></script>
+  <script defer src="{{PLUGIN_ASSETS}}/assets/deploy-api.js"></script>
+  <script defer src="{{PLUGIN_ASSETS}}/assets/page-index.js"></script>
+</body>
+</html>

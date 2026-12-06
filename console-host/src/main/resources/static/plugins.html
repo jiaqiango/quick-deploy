@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>插件管理 — Quick-Deploy</title>
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+  <header id="qd-topbar"></header>
+  <main class="container">
+    <div class="page-header">
+      <div class="page-title-wrap">
+        <h1 class="page-title">插件管理</h1>
+      </div>
+      <button type="button" class="btn" id="plugins-refresh">刷新</button>
+    </div>
+    <div id="console-status" role="status"></div>
+    <section id="console-plugins" class="grid-3" aria-label="已安装版本与运行状态"></section>
+    <section class="card mt-3">
+      <div class="card-header"><h2 class="card-title">上传插件包</h2></div>
+      <div class="card-body">
+        <form id="plugin-upload" class="stack-md">
+          <div class="form-grid-3">
+            <div class="form-group">
+              <label class="form-label" for="plugin-id">目标插件</label>
+              <select id="plugin-id" class="select" required>
+                <option value="deploy">远程部署</option>
+                <option value="database">数据库查询</option>
+                <option value="git-mirror">Git 摆渡</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="plugin-file">版本包</label>
+              <input id="plugin-file" class="input" type="file" accept=".zip,application/zip" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="plugin-admin-token">插件管理员令牌</label>
+              <input id="plugin-admin-token" class="input mono" type="password" autocomplete="off"
+                     placeholder="X-Plugin-Admin-Token" required>
+            </div>
+          </div>
+          <div class="toolbar-group">
+            <button type="submit" class="btn btn-primary" id="plugin-upload-submit">上传版本</button>
+            <span id="plugin-upload-status" class="muted" role="status"></span>
+          </div>
+        </form>
+      </div>
+    </section>
+  </main>
+  <script defer src="assets/api.js"></script>
+  <script defer src="assets/ui.js"></script>
+  <script defer src="assets/page-console.js"></script>
+</body>
+</html>

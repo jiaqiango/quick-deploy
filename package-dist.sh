@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the console and its independently runnable remote plugin.
+# Build the console host, its plugin bundles, and the target-node agent.
 # Usage: ./package-dist.sh [-o] [-DskipTests] [other Maven options]
 set -euo pipefail
 
@@ -10,25 +10,14 @@ PACKAGE_DIST="$PACKAGE_ROOT/target/distribution"
 "$PACKAGE_MAVEN" -f "$PACKAGE_ROOT/remote-plugin/pom.xml" "$@" package
 "$PACKAGE_MAVEN" -f "$PACKAGE_ROOT/pom.xml" "$@" package
 
-PACKAGE_APP=""
-for PACKAGE_CANDIDATE in "$PACKAGE_ROOT"/target/quick-deploy-*.jar; do
-  case "$PACKAGE_CANDIDATE" in
-    *-sources.jar | *-javadoc.jar) continue ;;
-  esac
-  [ -f "$PACKAGE_CANDIDATE" ] || continue
-  if [ -n "$PACKAGE_APP" ]; then
-    echo "More than one console JAR found; run mvn clean before packaging." >&2
-    exit 1
-  fi
-  PACKAGE_APP="$PACKAGE_CANDIDATE"
-done
-[ -n "$PACKAGE_APP" ] || { echo "Console JAR not found." >&2; exit 1; }
-
 rm -rf -- "$PACKAGE_DIST"
-mkdir -p -- "$PACKAGE_DIST/plugins"
-cp -- "$PACKAGE_APP" "$PACKAGE_DIST/"
+mkdir -p -- "$PACKAGE_DIST/plugins" "$PACKAGE_DIST/bootstrap-plugins" "$PACKAGE_DIST/self-update"
+cp -- "$PACKAGE_ROOT/console-host/target/quick-deploy-console.jar" "$PACKAGE_DIST/"
 cp -- "$PACKAGE_ROOT/remote-plugin/target/quick-deploy-remote-plugin.jar" "$PACKAGE_DIST/plugins/"
-mkdir -p -- "$PACKAGE_DIST/self-update"
+for PACKAGE_FEATURE in deploy database git-mirror; do
+  cp -- "$PACKAGE_ROOT/$PACKAGE_FEATURE-plugin/target/$PACKAGE_FEATURE-plugin-bundle.zip" \
+    "$PACKAGE_DIST/bootstrap-plugins/$PACKAGE_FEATURE.zip"
+done
 cp -- "$PACKAGE_ROOT/self-update/start-console.sh" "$PACKAGE_ROOT/self-update/project-config.example.json" "$PACKAGE_DIST/self-update/"
 cp -- "$PACKAGE_ROOT/start.sh" "$PACKAGE_DIST/start.sh"
 cp -- "$PACKAGE_ROOT/README.md" "$PACKAGE_DIST/README.md"

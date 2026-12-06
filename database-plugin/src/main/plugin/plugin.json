@@ -1,0 +1,7 @@
+{
+  "id": "database",
+  "version": "${plugin.version}",
+  "apiVersion": 1,
+  "apiPrefix": "/api/databases",
+  "entryPage": "databases.html"
+}

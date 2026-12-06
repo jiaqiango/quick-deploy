@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script>
+    (function () {
+      var p = window.location.pathname || '/';
+      if (p !== '/' && !p.endsWith('/') && !/\.html?$/i.test(p)) {
+        var b = document.createElement('base');
+        b.href = window.location.origin + p + '/';
+        document.head.appendChild(b);
+      }
+    })();
+  </script>
+  <title>连接设置 — Quick-Deploy</title>
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+  <header id="qd-topbar"></header>
+
+  <main class="container">
+    <div class="page-header">
+      <div class="page-title-wrap">
+        <div class="breadcrumb">
+          <a href="index.html">控制台总览</a>
+          <span>/</span>
+          <span>连接设置</span>
+        </div>
+        <h1 class="page-title">服务连接与偏好设置</h1>
+        <p class="page-subtitle">配置服务端地址、访问令牌 <code class="tag-code">X-Deploy-Token</code>和日志默认行数。</p>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <!-- Connection Settings -->
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">服务端连接与令牌</h2>
+        </div>
+        <div class="card-body stack-md">
+          <div class="form-group">
+            <label class="form-label" for="set-base-url">服务根地址 (Base URL)</label>
+            <div class="input-group">
+              <input type="text" class="input mono" id="set-base-url" placeholder="留空自动识别当前访问地址">
+              <button type="button" class="btn btn-sm" id="btn-set-auto">恢复自动</button>
+            </div>
+            <span class="form-hint">当前自动识别地址: <code class="mono" id="set-auto-preview">-</code></span>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="set-token">访问令牌 (X-Deploy-Token)</label>
+            <div class="input-group">
+              <input type="password" class="input mono" id="set-token" placeholder="对应服务端 quick-deploy.api-token（未配置可留空）">
+              <button type="button" class="btn btn-sm" id="btn-toggle-token">显示</button>
+            </div>
+            <span class="form-hint">仅保存在当前浏览器的 <code class="tag-code">localStorage</code> 中，不会上传到第三方服务器。</span>
+          </div>
+
+          <div id="set-conn-status"></div>
+
+          <div class="toolbar-group">
+            <button type="button" class="btn" id="btn-set-test">测试连接</button>
+            <button type="button" class="btn btn-primary" id="btn-set-save">保存连接配置</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Preferences -->
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">界面与轮询偏好</h2>
+        </div>
+        <div class="card-body stack-md">
+          <div class="form-group">
+            <label class="form-label" for="set-theme">界面主题</label>
+            <select class="select" id="set-theme">
+              <option value="light">浅色控制台 (Light)</option>
+              <option value="dark">深色终端风格 (Dark)</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="set-log-lines">默认拉取日志末尾行数</label>
+            <select class="select" id="set-log-lines">
+              <option value="100">100 行</option>
+              <option value="200">200 行</option>
+              <option value="500">500 行</option>
+              <option value="1000">1000 行</option>
+              <option value="2000">2000 行</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="set-poll-sec">远程日志自动刷新间隔（秒）</label>
+            <input type="number" class="input mono" id="set-poll-sec" min="2" max="120" value="5">
+          </div>
+
+          <div>
+            <button type="button" class="btn btn-primary" id="btn-pref-save">保存偏好设置</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script defer src="assets/api.js"></script>
+  <script defer src="assets/ui.js"></script>
+  <script defer src="assets/page-settings.js"></script>
+</body>
+</html>
