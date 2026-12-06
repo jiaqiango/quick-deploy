@@ -35,10 +35,26 @@ function fromBase64Url(text) {
   return Uint8Array.from(atob(base64), ch => ch.charCodeAt(0));
 }
 
-function transportError(status) {
-  const error = new Error('控制台加密连接失败（HTTP ' + status + '）');
+function transportError(status, message) {
+  const error = new Error(message || '控制台加密连接失败（HTTP ' + status + '）');
   error.status = status;
   return error;
+}
+
+function resolveRedirectedBase(fallbackBase, responseUrl) {
+  if (!responseUrl) return fallbackBase;
+  try {
+    const url = new URL(responseUrl);
+    if ((url.protocol === 'http:' || url.protocol === 'https:') && !url.search && !url.hash) {
+      const href = url.href.replace(/\/+$/, '');
+      if (href.endsWith(KEY_PATH)) {
+        return href.slice(0, -KEY_PATH.length) || fallbackBase;
+      }
+    }
+  } catch (_) {
+    // Ignore malformed response URLs and fall back to configured base.
+  }
+  return fallbackBase;
 }
 
 function baseUrl(value) {
@@ -53,17 +69,34 @@ function publicKey(base) {
   const cached = keys.get(base);
   if (cached && Date.now() < cached.expires) return cached.key;
   const key = (async () => {
-    const reply = await fetch(base + KEY_PATH, { cache: 'no-store', redirect: 'error' });
-    if (!reply.ok) throw transportError(reply.status);
-    const material = await reply.json();
+    const reply = await fetch(base + KEY_PATH, { cache: 'no-store', redirect: 'follow' });
+    if (!reply.ok) {
+      if (reply.redirected && reply.url) {
+        throw transportError(reply.status, '加密公钥接口被重定向至 ' + reply.url + '（HTTP ' + reply.status + '），请检查服务地址或网关配置');
+      }
+      throw transportError(reply.status);
+    }
+    let material;
+    try {
+      material = await reply.json();
+    } catch (_) {
+      material = null;
+    }
+    if (!material?.keyId || !material?.publicKey) {
+      if (reply.redirected && reply.url) {
+        throw transportError(reply.status, '加密公钥接口被重定向至 ' + reply.url + '（HTTP ' + reply.status + '），请检查服务地址或网关配置');
+      }
+      throw new Error('无效的加密公钥响应');
+    }
+    const canonicalBase = resolveRedirectedBase(base, reply.url);
     const spki = fromBase64Url(material.publicKey);
     if (globalThis.crypto?.subtle) {
       const rsa = await crypto.subtle.importKey('spki', spki,
         { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
-      return { kid: material.keyId, subtle: true, rsa };
+      return { kid: material.keyId, subtle: true, rsa, base: canonicalBase };
     }
     const fb = await loadFallback();
-    return { kid: material.keyId, subtle: false, rsa: fb.importRsaSpki(spki) };
+    return { kid: material.keyId, subtle: false, rsa: fb.importRsaSpki(spki), base: canonicalBase };
   })();
   keys.set(base, { expires: Date.now() + 300000, key });
   key.catch(() => {
@@ -185,9 +218,15 @@ async function decryptResponse(body, key) {
 async function send(url, body, onProgress) {
   if (!onProgress) {
     const reply = await fetch(url, {
-      method: 'POST', headers: { 'Content-Type': MEDIA_TYPE }, body, redirect: 'error', cache: 'no-store'
+      method: 'POST', headers: { 'Content-Type': MEDIA_TYPE }, body, redirect: 'follow', cache: 'no-store'
     });
-    return { status: reply.status, header: name => reply.headers.get(name), body: await reply.blob() };
+    return {
+      status: reply.status,
+      header: name => reply.headers.get(name),
+      body: await reply.blob(),
+      redirected: reply.redirected,
+      responseUrl: reply.url || url
+    };
   }
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -202,11 +241,13 @@ async function send(url, body, onProgress) {
       percent: 100, loaded: body.size, total: body.size, phase: 'processing'
     }));
     xhr.addEventListener('load', () => {
-      if (xhr.responseURL !== url) {
-        reject(new Error('加密接口返回了重定向'));
-        return;
-      }
-      resolve({ status: xhr.status, header: name => xhr.getResponseHeader(name), body: xhr.response });
+      resolve({
+        status: xhr.status,
+        header: name => xhr.getResponseHeader(name),
+        body: xhr.response,
+        redirected: Boolean(xhr.responseURL && xhr.responseURL !== url),
+        responseUrl: xhr.responseURL || url
+      });
     });
     xhr.addEventListener('error', () => reject(new Error('加密上传失败，请检查网络连接')));
     xhr.send(body);
@@ -229,13 +270,17 @@ export async function exchange(options) {
       fileName: options.file ? options.file.name : null,
       requestKey: base64Url(requestKey), responseKey: base64Url(responseKey)
     });
-    const reply = await send(base + EXCHANGE_PATH, new Blob([metadata, encrypted], { type: MEDIA_TYPE }), options.onProgress);
+    const exchangeUrl = (key.base || base) + EXCHANGE_PATH;
+    const reply = await send(exchangeUrl, new Blob([metadata, encrypted], { type: MEDIA_TYPE }), options.onProgress);
     if (attempt === 0 && reply.status === 409 && reply.header('X-Quick-Deploy-Key-Refresh') === 'required') {
       keys.delete(base);
       continue;
     }
     const contentType = (reply.header('Content-Type') || '').split(';', 1)[0].trim().toLowerCase();
     if (reply.status !== 200 || contentType !== MEDIA_TYPE) {
+      if (reply.redirected && reply.responseUrl && reply.responseUrl !== exchangeUrl) {
+        throw transportError(reply.status, '加密接口被重定向至 ' + reply.responseUrl + '（HTTP ' + reply.status + '），请检查服务地址或网关配置');
+      }
       throw transportError(reply.status);
     }
     return decryptResponse(reply.body, responseKey);

@@ -9,6 +9,7 @@ import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLEngineResult;
 import javax.net.ssl.SSLParameters;
 import java.io.InputStream;
+import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -31,6 +32,16 @@ class EncryptedApiClientTest {
         assertThrows(IllegalArgumentException.class, () -> EncryptedApiClient.normalizeBase("http://user:pass@127.0.0.1:9090"));
         assertThrows(IllegalArgumentException.class, () -> EncryptedApiClient.normalizeBase("https://example.com?a=1"));
         assertThrows(IllegalArgumentException.class, () -> EncryptedApiClient.normalizeBase("https://example.com#frag"));
+    }
+
+    @Test
+    void resolvesCanonicalBaseAfterKeyRedirect() {
+        assertEquals("https://host/sub", EncryptedApiClient.resolveRedirectedBase(
+                "http://host/sub", URI.create("https://host/sub/api/secure/key")));
+        assertEquals("http://host/sub", EncryptedApiClient.resolveRedirectedBase(
+                "http://host/sub", URI.create("https://sso.example/login")));
+        assertEquals("http://host/sub", EncryptedApiClient.resolveRedirectedBase(
+                "http://host/sub", URI.create("https://host/sub/api/secure/key?token=1")));
     }
 
     @Test

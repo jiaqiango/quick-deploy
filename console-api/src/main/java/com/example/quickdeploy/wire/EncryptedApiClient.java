@@ -39,6 +39,8 @@ public final class EncryptedApiClient {
         this.http = http;
     }
 
+    private record ResolvedKey(String base, ApiEnvelope.PublicMaterial key) {}
+
     public record Call(String baseUrl, String method, String target, String apiToken, String adminToken,
                        String jsonBody, Path uploadFile, Duration timeout) {}
 
@@ -60,24 +62,24 @@ public final class EncryptedApiClient {
                 EncryptedRecords.encrypt(input, encrypted, envelope.requestIkm(), ApiEnvelope.MAX_BODY_BYTES);
             }
             try {
-                return send(base, getKey(base), envelope, encryptedBody, call.timeout(), output);
+                return send(getKey(base), envelope, encryptedBody, call.timeout(), output);
             } catch (ApiEnvelope.KeyChanged e) {
-                return send(base, getKey(base), envelope, encryptedBody, call.timeout(), output);
+                return send(getKey(base), envelope, encryptedBody, call.timeout(), output);
             }
         } finally {
             Files.deleteIfExists(encryptedBody);
         }
     }
 
-    private ApiEnvelope.Response send(String base, ApiEnvelope.PublicMaterial key, ApiEnvelope.Request envelope,
+    private ApiEnvelope.Response send(ResolvedKey resolved, ApiEnvelope.Request envelope,
                                       Path encryptedBody, Duration timeout, OutputStream output)
             throws IOException, InterruptedException, GeneralSecurityException {
         var request = new ApiEnvelope.Request(envelope.id(), Instant.now().getEpochSecond(), envelope.method(),
                 envelope.target(), envelope.apiToken(), envelope.adminToken(), envelope.contentType(),
                 envelope.fileName(), envelope.requestKey(), envelope.responseKey());
         var metadata = new ByteArrayOutputStream();
-        ApiEnvelope.writeRequest(metadata, key, request);
-        HttpRequest upload = HttpRequest.newBuilder(URI.create(base + ApiEnvelope.EXCHANGE_PATH))
+        ApiEnvelope.writeRequest(metadata, resolved.key(), request);
+        HttpRequest upload = HttpRequest.newBuilder(URI.create(resolved.base() + ApiEnvelope.EXCHANGE_PATH))
                 .timeout(timeout).header("Content-Type", ApiEnvelope.MEDIA_TYPE)
                 .POST(HttpRequest.BodyPublishers.concat(HttpRequest.BodyPublishers.ofByteArray(metadata.toByteArray()),
                         HttpRequest.BodyPublishers.ofFile(encryptedBody))).build();
@@ -88,6 +90,10 @@ public final class EncryptedApiClient {
                 throw new ApiEnvelope.KeyChanged();
             }
             if (response.statusCode() != 200 || !isEncryptedMediaType(response.headers().firstValue("Content-Type").orElse(null))) {
+                if (response.uri() != null && !upload.uri().equals(response.uri())) {
+                    throw new IOException("Console encrypted exchange was redirected to " + response.uri()
+                            + " (HTTP " + response.statusCode() + ")");
+                }
                 throw new IOException("Console encrypted exchange returned HTTP " + response.statusCode());
             }
             try (InputStream decrypted = EncryptedRecords.decrypt(payload, request.responseIkm(), ApiEnvelope.MAX_BODY_BYTES + 32_772)) {
@@ -101,18 +107,54 @@ public final class EncryptedApiClient {
         }
     }
 
-    private ApiEnvelope.PublicMaterial getKey(String base) throws IOException, InterruptedException {
+    private ResolvedKey getKey(String base) throws IOException, InterruptedException {
         var request = HttpRequest.newBuilder(URI.create(base + ApiEnvelope.KEY_PATH))
                 .timeout(Duration.ofSeconds(15)).GET().build();
         var reply = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
         try (InputStream stream = reply.body()) {
-            if (reply.statusCode() != 200) throw new IOException("Console key endpoint returned HTTP " + reply.statusCode());
+            boolean redirected = reply.uri() != null && !request.uri().equals(reply.uri());
+            if (reply.statusCode() != 200) {
+                if (redirected) {
+                    throw new IOException("Console key endpoint was redirected to " + reply.uri()
+                            + " (HTTP " + reply.statusCode() + ")");
+                }
+                throw new IOException("Console key endpoint returned HTTP " + reply.statusCode());
+            }
             byte[] document = stream.readNBytes(8_193);
             if (document.length > 8_192) throw new IOException("Console key document exceeds size limit");
-            ApiEnvelope.PublicMaterial key = json.readValue(document, ApiEnvelope.PublicMaterial.class);
-            if (key == null || key.keyId() == null || key.publicKey() == null) throw new IOException("Invalid console key document");
-            return key;
+            ApiEnvelope.PublicMaterial key;
+            try {
+                key = json.readValue(document, ApiEnvelope.PublicMaterial.class);
+            } catch (IOException e) {
+                if (redirected) {
+                    throw new IOException("Console key endpoint was redirected to " + reply.uri()
+                            + " (HTTP " + reply.statusCode() + ")", e);
+                }
+                throw e;
+            }
+            if (key == null || key.keyId() == null || key.publicKey() == null) {
+                if (redirected) {
+                    throw new IOException("Console key endpoint was redirected to " + reply.uri()
+                            + " (HTTP " + reply.statusCode() + ")");
+                }
+                throw new IOException("Invalid console key document");
+            }
+            return new ResolvedKey(resolveRedirectedBase(base, reply.uri()), key);
         }
+    }
+
+    static String resolveRedirectedBase(String fallbackBase, URI responseUri) {
+        if (responseUri == null) return fallbackBase;
+        String scheme = responseUri.getScheme();
+        if (("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                && responseUri.getRawQuery() == null && responseUri.getRawFragment() == null) {
+            String text = responseUri.toString().replaceFirst("/+$", "");
+            if (text.endsWith(ApiEnvelope.KEY_PATH)) {
+                String prefix = text.substring(0, text.length() - ApiEnvelope.KEY_PATH.length());
+                if (!prefix.isEmpty()) return prefix;
+            }
+        }
+        return fallbackBase;
     }
 
     private static InputStream body(Call call) throws IOException {
@@ -141,6 +183,7 @@ public final class EncryptedApiClient {
     private static HttpClient defaultHttpClient() {
         return HttpClient.newBuilder()
                 .sslContext(defaultSslContext())
+                .followRedirects(HttpClient.Redirect.ALWAYS)
                 .connectTimeout(Duration.ofSeconds(10))
                 .build();
     }
