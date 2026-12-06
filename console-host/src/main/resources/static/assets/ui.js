@@ -466,7 +466,8 @@
         fill.classList.remove('indeterminate');
         fill.style.width = (info.percent !== null ? info.percent : 20) + '%';
       }
-      if (left) left.textContent = '正在上传压缩包... (' + fmtBytes(info.loaded) + (info.total ? ' / ' + fmtBytes(info.total) : '') + ')';
+      const action = info.phase === 'encrypting' ? '正在加密压缩包' : '正在上传压缩包';
+      if (left) left.textContent = action + '... (' + fmtBytes(info.loaded) + (info.total ? ' / ' + fmtBytes(info.total) : '') + ')';
       if (right) right.textContent = info.percent !== null ? info.percent + '%' : '';
     }
   }

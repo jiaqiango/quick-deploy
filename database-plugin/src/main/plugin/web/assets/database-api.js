@@ -3,7 +3,7 @@
 
   const { requestJson } = global.QD.api;
 
-  // SQL must not travel as plain text in the HTTP payload: UTF-8 bytes -> Base64.
+  // The encrypted API retains the existing UTF-8 Base64 SQL field.
   function encodeBase64Utf8(text) {
     const bytes = new TextEncoder().encode(String(text === undefined || text === null ? '' : text));
     let binary = '';

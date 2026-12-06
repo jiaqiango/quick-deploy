@@ -15,5 +15,6 @@
   "branchIncludePrefixes": [],
   "branchExcludePrefixes": [],
   "uploadUrl": "",
+  "apiClientJar": "",
   "apiToken": ""
 }

@@ -17,12 +17,11 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
-import uuid
+from urllib.parse import quote, urlsplit, urlunsplit
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -52,9 +51,10 @@ class ExporterConfig:
     sync_tags: bool = True
     branch_include_prefixes: List[str] = field(default_factory=list)
     branch_exclude_prefixes: List[str] = field(default_factory=list)
-    upload_url: str = ""  # Optional: http://127.0.0.1:9090/api/git-mirrors/{mirrorId}/import
+    upload_url: str = ""  # Optional HTTPS URL ending in /api/git-mirrors/{mirrorId}/import.
     api_token: str = ""
     upload_timeout_seconds: int = 300
+    api_client_jar: str = ""
 
     @classmethod
     def from_file(cls, config_path: Path) -> "ExporterConfig":
@@ -77,6 +77,7 @@ class ExporterConfig:
             upload_url=str(raw.get("uploadUrl") or "").strip(),
             api_token=str(raw.get("apiToken") or "").strip(),
             upload_timeout_seconds=int(raw.get("uploadTimeoutSeconds") or 300),
+            api_client_jar=str(raw.get("apiClientJar") or os.environ.get("QUICK_DEPLOY_API_CLIENT") or ""),
         )
 
 
@@ -254,7 +255,7 @@ class GitBundleExporter:
                 dest_zip = self.config.output_dir / zip_name
                 pack_zip_atomically(files_to_zip, dest_zip)
 
-            # Upload via HTTP if configured
+            # Upload through the encrypted console API if configured.
             if self.config.upload_url:
                 self._upload_zip(dest_zip)
 
@@ -287,34 +288,31 @@ class GitBundleExporter:
             return dest_zip
 
     def _upload_zip(self, zip_path: Path) -> None:
-        url = self.config.upload_url.replace("{mirrorId}", self.config.mirror_id)
-        boundary = f"----QuickDeployBoundary{uuid.uuid4().hex}"
-        file_bytes = zip_path.read_bytes()
-
-        body_parts = [
-            f"--{boundary}\r\n".encode("ascii"),
-            (
-                f'Content-Disposition: form-data; name="file"; filename="{zip_path.name}"\r\n'
-                "Content-Type: application/zip\r\n\r\n"
-            ).encode("utf-8"),
-            file_bytes,
-            f"\r\n--{boundary}--\r\n".encode("ascii"),
-        ]
-        body = b"".join(body_parts)
-        headers = {
-            "Content-Type": f"multipart/form-data; boundary={boundary}",
-            "Content-Length": str(len(body)),
+        url = urlsplit(self.config.upload_url.replace("{mirrorId}", quote(self.config.mirror_id, safe="")))
+        api_start = url.path.rfind("/api/git-mirrors/")
+        if url.scheme != "https" or not url.hostname or url.username or url.password or url.fragment or api_start < 0:
+            raise RuntimeError("uploadUrl must be an HTTPS Quick-Deploy Git import URL")
+        if not self.config.api_client_jar or not Path(self.config.api_client_jar).expanduser().is_file():
+            raise RuntimeError("Set apiClientJar or QUICK_DEPLOY_API_CLIENT to quick-deploy-api-client.jar")
+        command = {
+            "baseUrl": urlunsplit((url.scheme, url.netloc, url.path[:api_start], "", "")),
+            "method": "POST",
+            "target": urlunsplit(("", "", url.path[api_start:], url.query, "")),
+            "apiToken": self.config.api_token,
+            "uploadFile": str(zip_path.resolve()),
+            "timeoutSeconds": self.config.upload_timeout_seconds,
         }
-        if self.config.api_token:
-            headers["X-Deploy-Token"] = self.config.api_token
-
-        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=self.config.upload_timeout_seconds) as resp:
-                resp.read()
-        except urllib.error.HTTPError as e:
-            err_body = e.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"HTTP upload failed ({e.code}) to {url}: {err_body}") from e
+        client = subprocess.run(
+            ["java", "-jar", str(Path(self.config.api_client_jar).expanduser())],
+            input=json.dumps(command), encoding="utf-8", capture_output=True,
+            timeout=self.config.upload_timeout_seconds + 20,
+        )
+        if client.returncode:
+            raise RuntimeError(f"Encrypted Git packet upload failed: {client.stderr.strip()}")
+        http = json.loads(client.stdout)
+        response = json.loads(http["body"])
+        if not 200 <= http["status"] < 300 or response.get("code") != 200:
+            raise RuntimeError(f"Encrypted Git packet upload failed ({http['status']}): {response.get('message', '')}")
 
 
 def main() -> int:

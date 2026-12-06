@@ -26,7 +26,10 @@ param(
     [string]$BaseUrl = "https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy",
 
     [Parameter(Mandatory = $false)]
-    [string]$ApiToken = "",
+    [string]$ApiToken = $env:QUICK_DEPLOY_API_TOKEN,
+
+    [Parameter(Mandatory = $false)]
+    [string]$ApiClientJar = $env:QUICK_DEPLOY_API_CLIENT,
 
     [Parameter(Mandatory = $false)]
     [string]$ProjectId = "",
@@ -198,24 +201,74 @@ function Parse-ApiResponse {
     }
 }
 
-function Invoke-MultipartUpload {
+function Invoke-EncryptedApi {
     param(
+        [string]$Method,
         [string]$Url,
-        [string]$FilePath
+        [string]$JsonBody = $null,
+        [string]$UploadFile = $null
     )
 
-    $curlArgs = @("-k", "-s", "-S", "-X", "POST", $Url)
-    if (-not [string]::IsNullOrWhiteSpace($ApiToken)) {
-        $curlArgs += @("-H", "X-Deploy-Token: $($ApiToken.Trim())")
+    $jar = $ApiClientJar
+    if ([string]::IsNullOrWhiteSpace($jar)) {
+        $jar = Join-Path (Split-Path $PSScriptRoot -Parent) "quick-deploy-api-client.jar"
     }
-    $curlArgs += @("-F", "file=@$FilePath")
+    if (-not (Test-Path -LiteralPath $jar -PathType Leaf)) {
+        throw "Set -ApiClientJar or QUICK_DEPLOY_API_CLIENT to the distribution's quick-deploy-api-client.jar."
+    }
+    if (-not $Url.StartsWith("$BaseUrl/")) {
+        throw "The API target must belong to the configured console URL."
+    }
 
-    Write-Host "Uploading source archive to: $Url ..." -ForegroundColor Cyan
-    $rawResponse = (& curl.exe @curlArgs) -join "`n"
-    if ($LASTEXITCODE -ne 0) {
-        throw "curl upload failed (exitCode=$LASTEXITCODE): $rawResponse"
+    $command = @{
+        baseUrl = $BaseUrl
+        method = $Method
+        target = $Url.Substring($BaseUrl.Length)
+        apiToken = $ApiToken
+        timeoutSeconds = 900
     }
-    return (Parse-ApiResponse -RawText $rawResponse -ContextUrl $Url)
+    if ($null -ne $JsonBody -and $JsonBody.Length -gt 0) { $command.jsonBody = $JsonBody }
+    if (-not [string]::IsNullOrWhiteSpace($UploadFile)) {
+        $command.uploadFile = (Resolve-Path -LiteralPath $UploadFile).Path
+    }
+    $payload = [System.Text.Encoding]::UTF8.GetBytes(($command | ConvertTo-Json -Depth 10 -Compress))
+
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = "java"
+    $absoluteJar = (Resolve-Path -LiteralPath $jar).Path
+    if ($null -ne $start.PSObject.Properties["ArgumentList"]) {
+        $start.ArgumentList.Add("-jar")
+        $start.ArgumentList.Add($absoluteJar)
+    } else {
+        $start.Arguments = '-jar "' + $absoluteJar + '"'
+    }
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $proc = [System.Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $proc.StandardOutput.ReadToEndAsync()
+        $stderr = $proc.StandardError.ReadToEndAsync()
+        $proc.StandardInput.BaseStream.Write($payload, 0, $payload.Length)
+        $proc.StandardInput.Close()
+        $proc.WaitForExit()
+        if ($proc.ExitCode -ne 0) {
+            throw "Encrypted console request failed: $($stderr.Result.Trim())"
+        }
+        $reply = Parse-ApiResponse -RawText $stdout.Result -ContextUrl $Url
+        return (Parse-ApiResponse -RawText $reply.body -ContextUrl $Url)
+    }
+    finally {
+        $proc.Dispose()
+    }
+}
+
+function Invoke-MultipartUpload {
+    param([string]$Url, [string]$FilePath)
+    Write-Host "Uploading encrypted source archive to: $Url ..." -ForegroundColor Cyan
+    return (Invoke-EncryptedApi -Method "POST" -Url $Url -UploadFile $FilePath)
 }
 
 function Invoke-DeployWithFallback {
@@ -229,7 +282,7 @@ function Invoke-DeployWithFallback {
     }
     catch {
         $errMsg = $_.Exception.Message
-        if ($errMsg -match "non-JSON HTML response") {
+        if ($errMsg -match "non-JSON HTML response|HTTP 502|HTTP 504") {
             Write-Warning "Gateway timed out while waiting for SFTP/SSH deploy response. Polling /status to verify deployment on target server..."
             for ($k = 0; $k -lt 20; $k++) {
                 Start-Sleep -Seconds 3
@@ -261,31 +314,11 @@ function Invoke-JsonApi {
         [object]$BodyObj = $null
     )
 
-    $curlArgs = @("-k", "-s", "-S", "-X", $Method, $Url, "-H", "Content-Type: application/json; charset=utf-8")
-    if (-not [string]::IsNullOrWhiteSpace($ApiToken)) {
-        $curlArgs += @("-H", "X-Deploy-Token: $($ApiToken.Trim())")
+    $jsonBody = $null
+    if ($null -ne $BodyObj) {
+        $jsonBody = if ($BodyObj -is [string]) { $BodyObj } else { $BodyObj | ConvertTo-Json -Depth 10 -Compress }
     }
-
-    $tempBodyFile = $null
-    try {
-        if ($null -ne $BodyObj) {
-            $jsonStr = if ($BodyObj -is [string]) { $BodyObj } else { $BodyObj | ConvertTo-Json -Depth 10 -Compress }
-            $tempBodyFile = Join-Path ([System.IO.Path]::GetTempPath()) ("qd-body-" + [guid]::NewGuid().ToString("N") + ".json")
-            [System.IO.File]::WriteAllText($tempBodyFile, $jsonStr, (New-Object System.Text.UTF8Encoding($false)))
-            $curlArgs += @("--data-binary", "@$tempBodyFile")
-        }
-
-        $rawResponse = (& curl.exe @curlArgs) -join "`n"
-        if ($LASTEXITCODE -ne 0) {
-            throw "curl request failed (exitCode=$LASTEXITCODE): $rawResponse"
-        }
-        return (Parse-ApiResponse -RawText $rawResponse -ContextUrl $Url)
-    }
-    finally {
-        if ($null -ne $tempBodyFile -and (Test-Path $tempBodyFile)) {
-            Remove-Item $tempBodyFile -Force -ErrorAction SilentlyContinue
-        }
-    }
+    return (Invoke-EncryptedApi -Method $Method -Url $Url -JsonBody $jsonBody)
 }
 
 switch ($Action) {

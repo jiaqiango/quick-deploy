@@ -9,7 +9,7 @@ import jakarta.validation.constraints.Size;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
-/** SQL travels Base64-encoded so the HTTP payload never carries plain SQL text. */
+/** The logical API retains the UTF-8 Base64 SQL field inside the encrypted envelope. */
 public record DatabaseQueryRequest(
         @NotBlank(message = "SQL 必须以 UTF-8 Base64 通过 sqlBase64 字段传输")
         @Size(max = 200000, message = "SQL 传输内容超过上限") String sqlBase64,

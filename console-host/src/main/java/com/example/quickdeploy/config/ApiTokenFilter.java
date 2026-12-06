@@ -6,7 +6,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -35,19 +34,27 @@ public class ApiTokenFilter extends OncePerRequestFilter {
                                     HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
         String path = UrlPathHelper.defaultInstance.getPathWithinApplication(request);
-        String configuredToken = properties.getApiToken();
-        if (path.startsWith("/api/") && StringUtils.hasText(configuredToken)
-                && !matches(configuredToken, request.getHeader(TOKEN_HEADER))) {
-            deny(response, HttpStatus.UNAUTHORIZED, "Unauthorized: invalid or missing X-Deploy-Token");
-            return;
-        }
-        if ((path.equals(PLUGIN_ADMIN_PATH) || path.startsWith(PLUGIN_ADMIN_PATH + "/"))
-                && "POST".equals(request.getMethod())
-                && !matches(properties.getPluginAdminToken(), request.getHeader(PLUGIN_ADMIN_HEADER))) {
-            deny(response, HttpStatus.FORBIDDEN, "Plugin changes require a configured X-Plugin-Admin-Token");
+        Rejection rejection = authorize(path, request.getMethod(), request.getHeader(TOKEN_HEADER),
+                request.getHeader(PLUGIN_ADMIN_HEADER));
+        if (rejection != null) {
+            deny(response, rejection);
             return;
         }
         filterChain.doFilter(request, response);
+    }
+
+    public record Rejection(int status, String message) {}
+
+    public Rejection authorize(String path, String method, String apiToken, String adminToken) {
+        String configuredToken = properties.getApiToken();
+        if (path.startsWith("/api/") && StringUtils.hasText(configuredToken) && !matches(configuredToken, apiToken)) {
+            return new Rejection(401, "Unauthorized: invalid or missing X-Deploy-Token");
+        }
+        if ((path.equals(PLUGIN_ADMIN_PATH) || path.startsWith(PLUGIN_ADMIN_PATH + "/"))
+                && "POST".equals(method) && !matches(properties.getPluginAdminToken(), adminToken)) {
+            return new Rejection(403, "Plugin changes require a configured X-Plugin-Admin-Token");
+        }
+        return null;
     }
 
     private static boolean matches(String configured, String provided) {
@@ -55,10 +62,10 @@ public class ApiTokenFilter extends OncePerRequestFilter {
                 configured.getBytes(StandardCharsets.UTF_8), provided.getBytes(StandardCharsets.UTF_8));
     }
 
-    private static void deny(HttpServletResponse response, HttpStatus status, String message) throws IOException {
-        response.setStatus(status.value());
+    private static void deny(HttpServletResponse response, Rejection rejection) throws IOException {
+        response.setStatus(rejection.status());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-        response.getWriter().write("{\"code\":" + status.value() + ",\"message\":\"" + message + "\",\"data\":null}");
+        response.getWriter().write("{\"code\":" + rejection.status() + ",\"message\":\"" + rejection.message() + "\",\"data\":null}");
     }
 }

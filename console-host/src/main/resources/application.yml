@@ -14,7 +14,7 @@ spring:
 quick-deploy:
   # 工作空间根目录（存放各项目源码、编译日志、构建产物、运行PID和运行日志）
   workspace-root: ./workspaces
-  # 接口访问令牌（可选，配置后请求头需携带 X-Deploy-Token，留空则不校验）
+  # 接口访问令牌（可选，由客户端放入加密报文，留空则不校验）
   api-token: ""
   # 独立管理令牌，配置后才允许上传或启用控制台业务插件
   plugin-admin-token: ""

@@ -36,8 +36,8 @@ read_pid()  { [ -f "$PID_FILE" ] && tr -d '[:space:]' < "$PID_FILE" 2>/dev/null;
 http_up() {
     command -v curl >/dev/null 2>&1 || return 2
     local code
-    code=$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.0.0.1:$SERVER_PORT/" 2>/dev/null)
-    [ -n "$code" ] && [ "$code" != "000" ]
+    code=$(curl -s -o /dev/null -m 3 -w '%{http_code}' "http://127.0.0.1:$SERVER_PORT/internal/self-update/ready" 2>/dev/null)
+    [ "$code" = 200 ]
 }
 
 do_start() {

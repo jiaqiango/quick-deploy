@@ -75,8 +75,12 @@
         try {
           const id = document.getElementById('plugin-id').value;
           const result = await api.uploadPlugin(id, file.files[0], adminToken.value, progress => {
-            uploadStatus.textContent = progress.phase === 'processing' ? '正在校验版本包'
-              : '正在上传' + (progress.percent == null ? '' : ' ' + progress.percent + '%');
+            if (progress.phase === 'processing') {
+              uploadStatus.textContent = '正在校验版本包';
+            } else {
+              const action = progress.phase === 'encrypting' ? '正在加密版本包' : '正在上传';
+              uploadStatus.textContent = action + (progress.percent == null ? '' : ' ' + progress.percent + '%');
+            }
           });
           file.value = '';
           uploadStatus.textContent = '版本 ' + result.version + ' 已上传，可在上方启用。';

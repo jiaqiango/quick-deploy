@@ -1,6 +1,7 @@
 (function (global) {
   'use strict';
 
+  const transportUrl = new URL('secure-transport.js', document.currentScript.src).href;
   const STORAGE_KEYS = {
     BASE_URL: 'qd_base_url',
     API_TOKEN: 'qd_api_token',
@@ -11,7 +12,7 @@
 
   function resolveDefaultBaseUrl() {
     if (global.location.protocol === 'file:') {
-      return 'http://127.0.0.1:9090';
+      return 'https://localhost:9090';
     }
     const baseEl = global.document && global.document.querySelector ? global.document.querySelector('base[href]') : null;
     if (baseEl && baseEl.href) {
@@ -83,10 +84,9 @@
     }
   }
 
-  function buildUrl(path, query) {
-    const base = getBaseUrl();
+  function buildTarget(path, query) {
     const cleanPath = path.startsWith('/') ? path : '/' + path;
-    let url = base + cleanPath;
+    let url = cleanPath;
     if (query && typeof query === 'object') {
       const params = new URLSearchParams();
       Object.entries(query).forEach(([k, v]) => {
@@ -110,129 +110,48 @@
     }
   }
 
-  async function requestJson(method, path, options) {
+  async function request(method, path, options) {
     const opts = options || {};
-    const url = buildUrl(path, opts.query);
-    const headers = Object.assign({}, opts.headers || {});
-    const token = getToken();
-    if (token) {
-      headers['X-Deploy-Token'] = token;
-    }
-
-    const fetchOpts = {
-      method: method,
-      headers: headers
-    };
-    if (opts.body !== undefined) {
-      headers['Content-Type'] = 'application/json';
-      fetchOpts.body = JSON.stringify(opts.body);
-    }
-
     let response;
     try {
-      response = await fetch(url, fetchOpts);
-    } catch (networkErr) {
-      throw new ApiError(0, 0, '网络请求失败，无法连接到服务 (' + url + '): ' + (networkErr.message || networkErr), null);
+      const transport = await import(transportUrl);
+      response = await transport.exchange({
+        baseUrl: getBaseUrl(),
+        method,
+        target: buildTarget(path, opts.query),
+        apiToken: getToken(),
+        adminToken: opts.headers?.['X-Plugin-Admin-Token'],
+        jsonBody: opts.body === undefined ? null : JSON.stringify(opts.body),
+        file: opts.file,
+        onProgress: opts.onProgress
+      });
+    } catch (error) {
+      throw new ApiError(error.status || 0, error.status || 0, error.message, null);
     }
 
-    const rawText = await response.text();
+    const text = await response.body.text();
     let json = null;
-    if (rawText) {
+    if (text) {
       try {
-        json = JSON.parse(rawText);
+        json = JSON.parse(text);
       } catch (_) {
-        json = null;
+        // Some handlers return a textual response.
       }
     }
-
-    if (response.status === 401) {
-      notifyUnauthorized();
+    if (response.status === 401 || (json && json.code === 401)) notifyUnauthorized();
+    if (response.status < 200 || response.status >= 300 || (json && typeof json.code === 'number' && json.code !== 200)) {
+      const code = json && typeof json.code === 'number' ? json.code : response.status;
+      throw new ApiError(response.status, code, json?.message || 'HTTP ' + response.status, json);
     }
+    return json && typeof json.code === 'number' ? json.data : json;
+  }
 
-    if (!response.ok) {
-      const msg = (json && json.message) ? json.message : ('HTTP ' + response.status + (rawText ? ': ' + rawText.slice(0, 200) : ''));
-      const code = (json && json.code) ? json.code : response.status;
-      throw new ApiError(response.status, code, msg, json);
-    }
-
-    if (json && typeof json.code === 'number') {
-      if (json.code !== 200) {
-        if (json.code === 401) notifyUnauthorized();
-        throw new ApiError(response.status, json.code, json.message || 'API error', json);
-      }
-      return json.data;
-    }
-
-    return json;
+  function requestJson(method, path, options) {
+    return request(method, path, options);
   }
 
   function uploadMultipart(path, file, query, onProgress, headers) {
-    return new Promise((resolve, reject) => {
-      const url = buildUrl(path, query);
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', url, true);
-
-      const token = getToken();
-      if (token) {
-        xhr.setRequestHeader('X-Deploy-Token', token);
-      }
-
-      Object.entries(headers || {}).forEach(([name, value]) => xhr.setRequestHeader(name, value));
-
-      if (xhr.upload && typeof onProgress === 'function') {
-        xhr.upload.addEventListener('progress', (evt) => {
-          if (evt.lengthComputable) {
-            const pct = Math.min(100, Math.round((evt.loaded / evt.total) * 100));
-            onProgress({ percent: pct, loaded: evt.loaded, total: evt.total, phase: pct < 100 ? 'uploading' : 'processing' });
-          } else {
-            onProgress({ percent: null, loaded: evt.loaded, total: 0, phase: 'uploading' });
-          }
-        });
-        xhr.upload.addEventListener('load', () => {
-          onProgress({ percent: 100, loaded: file.size, total: file.size, phase: 'processing' });
-        });
-      }
-
-      xhr.onreadystatechange = function () {
-        if (xhr.readyState !== 4) return;
-        const rawText = xhr.responseText || '';
-        let json = null;
-        if (rawText) {
-          try {
-            json = JSON.parse(rawText);
-          } catch (_) {
-            json = null;
-          }
-        }
-        if (xhr.status === 401) {
-          notifyUnauthorized();
-        }
-        if (xhr.status === 0) {
-          reject(new ApiError(0, 0, '网络中断或无法连接到服务 (' + url + ')', null));
-          return;
-        }
-        if (xhr.status < 200 || xhr.status >= 300) {
-          const msg = (json && json.message) ? json.message : ('HTTP ' + xhr.status + (rawText ? ': ' + rawText.slice(0, 200) : ''));
-          const code = (json && json.code) ? json.code : xhr.status;
-          reject(new ApiError(xhr.status, code, msg, json));
-          return;
-        }
-        if (json && typeof json.code === 'number') {
-          if (json.code !== 200) {
-            if (json.code === 401) notifyUnauthorized();
-            reject(new ApiError(xhr.status, json.code, json.message || 'Upload failed', json));
-            return;
-          }
-          resolve(json.data);
-          return;
-        }
-        resolve(json);
-      };
-
-      const form = new FormData();
-      form.append('file', file);
-      xhr.send(form);
-    });
+    return request('POST', path, { file, query, onProgress, headers });
   }
 
   const api = {

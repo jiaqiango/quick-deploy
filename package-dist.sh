@@ -11,8 +11,10 @@ PACKAGE_DIST="$PACKAGE_ROOT/target/distribution"
 "$PACKAGE_MAVEN" -f "$PACKAGE_ROOT/pom.xml" "$@" package
 
 rm -rf -- "$PACKAGE_DIST"
-mkdir -p -- "$PACKAGE_DIST/plugins" "$PACKAGE_DIST/bootstrap-plugins" "$PACKAGE_DIST/self-update"
+mkdir -p -- "$PACKAGE_DIST/plugins" "$PACKAGE_DIST/bootstrap-plugins" "$PACKAGE_DIST/self-update" "$PACKAGE_DIST/scripts"
 cp -- "$PACKAGE_ROOT/console-host/target/quick-deploy-console.jar" "$PACKAGE_DIST/"
+cp -- "$PACKAGE_ROOT/console-api/target/quick-deploy-api-client.jar" "$PACKAGE_DIST/"
+cp -- "$PACKAGE_ROOT/.agents/skills/quick-deploy/scripts/quick-deploy.ps1" "$PACKAGE_DIST/scripts/"
 cp -- "$PACKAGE_ROOT/remote-plugin/target/quick-deploy-remote-plugin.jar" "$PACKAGE_DIST/plugins/"
 for PACKAGE_FEATURE in deploy database git-mirror; do
   cp -- "$PACKAGE_ROOT/$PACKAGE_FEATURE-plugin/target/$PACKAGE_FEATURE-plugin-bundle.zip" \

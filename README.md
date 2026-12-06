@@ -1,5 +1,41 @@
 # Quick-Deploy (内网源码上传、本地编译与 SFTP/SSH 远程部署服务)
 
+## 控制台 HTTPS 与加密 API
+
+控制台的远程部署、数据库查询、Git 摆渡和插件管理统一通过 HTTPS 和应用层加密报文访问。浏览器和发行包客户端自动加解密。业务方法、路径、查询参数、令牌和文件名随请求密文发送，请求体、上传文件和响应均校验完整性。
+
+Nginx 负责对外 HTTPS 和证书配置，控制台宿主通过 HTTP 接收转发，默认端口为 `9090`。将宿主端口限制为 Nginx 可访问的范围。同机部署时可将 `server.address` 设为 `127.0.0.1`。节点守护进程托管宿主时，Nginx 转发到守护进程的 `entryPort`。
+
+以下示例配置在现有 HTTPS `server` 中，按同机、根路径转发。`client_max_body_size` 给 500 MiB 的上传保留加密报文开销。
+
+```nginx
+location ^~ /internal/self-update/ {
+    return 404;
+}
+
+location / {
+    proxy_pass http://127.0.0.1:9090;
+    client_max_body_size 501m;
+}
+```
+
+以下命令使用发行包中的加密客户端，需要 Java 17 或更新版本。浏览器和客户端使用 Nginx 的 HTTPS 地址。
+
+```bash
+export QUICK_DEPLOY_BASE_URL='https://deploy.example.internal'
+export QUICK_DEPLOY_API_CLIENT='/opt/apps/quick-deploy/quick-deploy-api-client.jar'
+# 服务端配置访问令牌时，通过环境变量 QUICK_DEPLOY_API_TOKEN 提供
+# 管理插件时，通过 QUICK_DEPLOY_PLUGIN_ADMIN_TOKEN 提供独立管理员令牌
+qd() { java -jar "$QUICK_DEPLOY_API_CLIENT" "$@"; }
+qd --method GET --path /api/projects
+```
+
+使用发行包中的 `scripts/quick-deploy.ps1` 时，可通过 `-ApiClientJar` 或 `QUICK_DEPLOY_API_CLIENT` 指定客户端。Git 摆渡配置 `uploadUrl` 时使用 HTTPS，并设置 `apiClientJar` 或 `QUICK_DEPLOY_API_CLIENT`。需要保存响应文件时给 CLI 传入 `--output FILE`。
+
+切换宿主时同步更新调用脚本和客户端 JAR，并重新加载已打开的控制台页面。
+
+应用层入口为 `POST /api/secure/exchange`。公钥从受信 HTTPS 上的 `GET /api/secure/key` 获取，随宿主重启更新。请求以 4 字节大端长度和 JWE 紧凑报文开头，随后按 RFC 8188 加密请求体。JWE 使用 RSA-OAEP-256 与 A256GCM，并携带独立的请求和响应记录密钥。响应中的逻辑 HTTP 状态和媒体类型也包含在密文中。宿主拒绝重复请求号、超出 120 秒时间窗口的报文以及无效或截断的密文。
+
 ## 插件式不停机发布
 
 选择 `deploymentMode: "REMOTE_PLUGIN"` 后，Quick-Deploy 会通过现有 SSH/SFTP 通道安装一个独立的 Java 插件。目标机每个部署账号运行一份常驻插件，各项目使用各自固定的 HTTP 入口端口。发布业务应用时插件保持运行，无需业务项目引入依赖或安装 Nginx。
@@ -20,7 +56,7 @@ cd /opt/apps/quick-deploy
 bash start.sh start
 ```
 
-发行目录包含 `quick-deploy-console.jar`、`start.sh`、三个业务插件的初始版本包（`bootstrap-plugins/`）和节点守护进程（`plugins/quick-deploy-remote-plugin.jar`）。宿主先启动固定入口，再加载业务插件。根目录 `mvn package` 构建宿主和业务插件。完整发行包由 `package-dist.sh` 打包。
+发行目录包含 `quick-deploy-console.jar`、`quick-deploy-api-client.jar`、`start.sh`、三个业务插件的初始版本包（`bootstrap-plugins/`）和节点守护进程（`plugins/quick-deploy-remote-plugin.jar`）。宿主先启动固定入口，再加载业务插件。根目录 `mvn package` 构建宿主和业务插件。完整发行包由 `package-dist.sh` 打包。
 
 在页面新建项目时选择“远程插件 · 不停机发布”，填写目标节点和固定访问端口，Java 项目还需填写实际可用的就绪检查路径。保存后进入项目工作台，依次操作“安装并启动插件”“检查插件”“发布”。部署记录会自动显示候选启动、检查、切流和排空阶段。
 
@@ -70,16 +106,16 @@ bash start.sh start
 
 ```bash
 # 安装/启动所有节点插件，也可添加 ?serverId=node-1
-curl -X POST http://127.0.0.1:9090/api/projects/order-service/plugin/install
-curl http://127.0.0.1:9090/api/projects/order-service/plugin/status
+qd --method POST --path "/api/projects/order-service/plugin/install"
+qd --method GET --path "/api/projects/order-service/plugin/status"
 
 # 发起部署，调用保持同步；目标机任务独立于 SSH 请求执行
-curl -X POST http://127.0.0.1:9090/api/projects/order-service/deploy \
-  -H 'Content-Type: application/json' -d '{}'
+qd --method POST --path "/api/projects/order-service/deploy" \
+  --json '{}'
 
 # 请求或 SSH 断开后，通过记录中的部署编号核验结果，避免重复提交
-curl http://127.0.0.1:9090/api/projects/order-service/deployments
-curl http://127.0.0.1:9090/api/projects/order-service/deployments/DEPLOYMENT_ID
+qd --method GET --path "/api/projects/order-service/deployments"
+qd --method GET --path "/api/projects/order-service/deployments/DEPLOYMENT_ID"
 ```
 
 历史配置缺省为 `RESTART`，继续采用下文原有重启流程；不会因为升级控制台自动改变线上入口。插件模式不执行原有 `customRestartCommand` / `customStopCommand`。插件自身升级、WebSocket/无限长连接和主机故障高可用不属于本轮不停机保证，普通 HTTP 和网页发布是验收范围。
@@ -97,7 +133,7 @@ curl http://127.0.0.1:9090/api/projects/order-service/deployments/DEPLOYMENT_ID
 
 ```mermaid
 flowchart LR
-    A["客户端 (curl / Postman)"] -->|1. 上传源码 ZIP| B["Quick-Deploy 编译部署服务"]
+    A["加密 API 客户端"] -->|1. 上传源码 ZIP| B["Quick-Deploy 编译部署服务"]
     B -->|2. Maven / Gradle 编译归档| C["编译机本地仓库 (releases/buildId)"]
     C -->|3. SFTP 上传 JAR| D["目标应用服务器 Node-1..N"]
     B -->|4. SSH 远程重启 / 查状态 / 查日志| D
@@ -152,14 +188,13 @@ workspaces/
 
 ---
 
-## 三、REST API 接口调用流程示例 (`curl`)
+## 三、加密 API 调用示例
 
 ### 1. 注册项目及部署目标节点配置 (`POST /api/projects`)
 
 ```bash
-curl -X POST http://127.0.0.1:9090/api/projects \
-  -H "Content-Type: application/json" \
-  -d '{
+qd --method POST --path "/api/projects" \
+  --json '{
     "projectId": "order-service",
     "name": "订单核心服务",
     "buildTool": "MAVEN",
@@ -191,9 +226,8 @@ curl -X POST http://127.0.0.1:9090/api/projects \
 部署位置也可以直接选本机：产物不走 SFTP 而是复制到本机目录，启停脚本由本机 bash 执行，**不需要 host / 用户名 / 密码 / 私钥**，适合本机没有 sshd 或不想为 localhost 维护凭据的场景。
 
 ```bash
-curl -X POST http://127.0.0.1:9090/api/projects \
-  -H "Content-Type: application/json" \
-  -d '{
+qd --method POST --path "/api/projects" \
+  --json '{
     "projectId": "local-demo",
     "name": "本机演示服务",
     "buildTool": "MAVEN",
@@ -219,16 +253,15 @@ curl -X POST http://127.0.0.1:9090/api/projects \
 
 #### (1) 上传源码包 (`POST /api/projects/{projectId}/upload`)
 ```bash
-curl -X POST "http://127.0.0.1:9090/api/projects/order-service/upload?version=v1.0.1" \
-  -F "file=@./order-service-src.zip"
+qd --method POST --path "/api/projects/order-service/upload?version=v1.0.1" \
+  --upload "./order-service-src.zip"
 ```
 
 #### (2) 编译源码 (`POST /api/projects/{projectId}/build`)
 ```bash
 # autoDeploy=true 时编译成功后自动触发 SFTP 上传 + SSH 重启；设为 false 则仅编译归档
-curl -X POST http://127.0.0.1:9090/api/projects/order-service/build \
-  -H "Content-Type: application/json" \
-  -d '{
+qd --method POST --path "/api/projects/order-service/build" \
+  --json '{
     "async": false,
     "autoDeploy": false
   }'
@@ -237,14 +270,12 @@ curl -X POST http://127.0.0.1:9090/api/projects/order-service/build \
 #### (3) SFTP 上传并 SSH 远程重启部署 (`POST /api/projects/{projectId}/deploy`)
 ```bash
 # 默认将最新一次成功的构建产物通过 SFTP 上传至所有远程节点并 SSH 重启
-curl -X POST http://127.0.0.1:9090/api/projects/order-service/deploy \
-  -H "Content-Type: application/json" \
-  -d '{}'
+qd --method POST --path "/api/projects/order-service/deploy" \
+  --json '{}'
 
 # 指定历史 buildId 一键回滚到指定节点 (可选 serverId)
-curl -X POST http://127.0.0.1:9090/api/projects/order-service/deploy \
-  -H "Content-Type: application/json" \
-  -d '{
+qd --method POST --path "/api/projects/order-service/deploy" \
+  --json '{
     "buildId": "b20261026_153000_001",
     "serverId": "node-1"
   }'
@@ -253,24 +284,24 @@ curl -X POST http://127.0.0.1:9090/api/projects/order-service/deploy \
 ### 3. 一键全链路接口：上传源码 + 编译 + SFTP上传 + SSH重启 (`POST /api/projects/{projectId}/pipeline`)
 
 ```bash
-curl -X POST "http://127.0.0.1:9090/api/projects/order-service/pipeline?version=v1.0.2" \
-  -F "file=@./order-service-src.zip"
+qd --method POST --path "/api/projects/order-service/pipeline?version=v1.0.2" \
+  --upload "./order-service-src.zip"
 ```
 
 ### 4. SSH 远程状态检查、远程日志查看与远程启停
 
 ```bash
 # 通过 SSH 检查所有目标服务器上的进程存活状态、远程 PID、运行时长及启动命令
-curl http://127.0.0.1:9090/api/projects/order-service/status
+qd --method GET --path "/api/projects/order-service/status"
 
 # 通过 SSH 实时拉取远程服务器上的应用日志末尾 200 行 (可指定 serverId)
-curl "http://127.0.0.1:9090/api/projects/order-service/logs?serverId=node-1&lines=200"
+qd --method GET --path "/api/projects/order-service/logs?serverId=node-1&lines=200"
 
 # 通过 SSH 远程重启应用
-curl -X POST "http://127.0.0.1:9090/api/projects/order-service/restart?serverId=node-1"
+qd --method POST --path "/api/projects/order-service/restart?serverId=node-1"
 
 # 通过 SSH 远程停止应用
-curl -X POST "http://127.0.0.1:9090/api/projects/order-service/stop?serverId=node-1"
+qd --method POST --path "/api/projects/order-service/stop?serverId=node-1"
 ```
 
 ---
@@ -281,9 +312,8 @@ curl -X POST "http://127.0.0.1:9090/api/projects/order-service/stop?serverId=nod
 
 ### 1. 注册前端静态项目 (`POST /api/projects`)
 ```bash
-curl -X POST http://127.0.0.1:9090/api/projects \
-  -H "Content-Type: application/json" \
-  -d '{
+qd --method POST --path "/api/projects" \
+  --json '{
     "projectId": "demo-web",
     "name": "前端管理后台静态站点",
     "buildTool": "STATIC",
@@ -305,15 +335,14 @@ curl -X POST http://127.0.0.1:9090/api/projects \
 
 ### 2. 一键上传并发布前端 `dist.zip` (`POST /api/projects/{projectId}/pipeline`)
 ```bash
-curl -X POST "http://127.0.0.1:9090/api/projects/demo-web/pipeline?version=v1.0.0" \
-  -F "file=@./dist.zip"
+qd --method POST --path "/api/projects/demo-web/pipeline?version=v1.0.0" \
+  --upload "./dist.zip"
 ```
 
 ### 3. 前端版本一键回滚 (`POST /api/projects/{projectId}/deploy`)
 ```bash
-curl -X POST http://127.0.0.1:9090/api/projects/demo-web/deploy \
-  -H "Content-Type: application/json" \
-  -d '{
+qd --method POST --path "/api/projects/demo-web/deploy" \
+  --json '{
     "buildId": "b20261104_142000_001"
   }'
 ```
@@ -333,7 +362,7 @@ flowchart LR
     E -->|"仅推送改写后分支/Tag"| F["内网私有 Git 仓库"]
 ```
 
-- **外网导出脚本**（零依赖 Python 3 + `git`）：位于 `git-sync/git_bundle_exporter.py`（配置示例 `git-sync/exporter-config.example.json`），支持 `export`、`watch`（持续轮询）与 `status`。
+- **外网导出脚本**（离线导出使用 Python 3 与 `git`，HTTP 上传使用加密客户端）：位于 `git-sync/git_bundle_exporter.py`（配置示例 `git-sync/exporter-config.example.json`），支持 `export`、`watch`（持续轮询）与 `status`。
 - **内网双命名空间增量改写**：
   - 历史已同步的 Commit SHA 通过 `workspaces/git-mirrors/{mirrorId}/sha-map.tsv` 持久化固定，后续增量同步天然保持 fast-forward 推送，不反复重写全库历史；
   - 支持精确映射（`exactEmailMap`，可同时修正姓名）、域名替换（`domainMap`）、兜底策略（`REPLACE_DOMAIN` / `FIXED` / `KEEP`），以及可选 Commit Message Trailer 替换（`rewriteTrailers`），并自动剥离改写后失效的 PGP 签名。
@@ -341,9 +370,8 @@ flowchart LR
 
 ### 1. 注册内网 Git 镜像及邮箱替换规则 (`POST /api/git-mirrors`)
 ```bash
-curl -X POST http://127.0.0.1:9090/api/git-mirrors \
-  -H "Content-Type: application/json" \
-  -d '{
+qd --method POST --path "/api/git-mirrors" \
+  --json '{
     "mirrorId": "order-service",
     "name": "订单服务私有 Git 镜像",
     "targetRepoUrl": "ssh://git@gitlab.corp.internal:2222/team/order-service.git",
@@ -377,7 +405,7 @@ curl -X POST http://127.0.0.1:9090/api/git-mirrors \
 # 单次导出（首次自动生成 sync-000001-full.zip，后续自动生成 inc.zip）
 python3 git-sync/git_bundle_exporter.py --config git-sync/exporter-config.example.json export
 
-# 持续守护轮询导出（可配置 uploadUrl 直接推送 HTTP 接口，或输出到摆渡目录）
+# 持续守护轮询导出（可配置 uploadUrl 与 apiClientJar 直接推送加密 HTTPS 接口，或输出到摆渡目录）
 python3 git-sync/git_bundle_exporter.py --config git-sync/exporter-config.example.json watch --interval 60
 ```
 
@@ -385,22 +413,22 @@ python3 git-sync/git_bundle_exporter.py --config git-sync/exporter-config.exampl
 - **目录摆渡自动导入**：将外网生成的 `sync-*.zip` 放入 `workspaces/git-mirrors/{mirrorId}/inbox/`（或自定义 `inboxDir`），`quick-deploy` 定时任务按 `seq` 顺序自动导入改写并推送。
 - **HTTP 手动/接口上传导入**：
   ```bash
-  curl -X POST http://127.0.0.1:9090/api/git-mirrors/order-service/import \
-    -F "file=@./sync-000001-full.zip"
+  qd --method POST --path "/api/git-mirrors/order-service/import" \
+    --upload "./sync-000001-full.zip"
   ```
 - **手动触发扫描 / 修改邮箱规则后全量重放 / 查看记录与日志**：
   ```bash
-  curl -X POST http://127.0.0.1:9090/api/git-mirrors/order-service/scan-inbox
-  curl -X POST http://127.0.0.1:9090/api/git-mirrors/order-service/rebuild
-  curl http://127.0.0.1:9090/api/git-mirrors/order-service/records
-  curl "http://127.0.0.1:9090/api/git-mirrors/order-service/logs?lines=200"
+  qd --method POST --path "/api/git-mirrors/order-service/scan-inbox"
+  qd --method POST --path "/api/git-mirrors/order-service/rebuild"
+  qd --method GET --path "/api/git-mirrors/order-service/records"
+  qd --method GET --path "/api/git-mirrors/order-service/logs?lines=200"
   ```
 
 ---
 
 ## 六、Web 数据库连接与只读查询
 
-启动服务后访问 `http://127.0.0.1:9090/databases.html`，或点击顶部导航中的“数据库查询”。
+启动服务后访问控制台 HTTPS 入口下的 `/databases.html`，或点击顶部导航中的“数据库查询”。
 
 1. 点击“新增”，填写连接 ID、名称、类型（MySQL / PostgreSQL / Oracle）、主机、端口、数据库名（Oracle 填服务名或 SID）及账号密码。数据库必须能从 Quick-Deploy 服务端访问。
 2. 点击“测试连接”确认配置；测试不会保存配置。点击“保存”后，连接会在服务重启后保留。
@@ -417,7 +445,7 @@ python3 git-sync/git_bundle_exporter.py --config git-sync/exporter-config.exampl
 
 接口统一使用现有的 `X-Deploy-Token` 校验（通过 `quick-deploy.api-token` 配置）。
 
-执行查询时 SQL 不以明文出现在 HTTP 报文中：请求体使用 `sqlBase64` 字段，内容为 SQL 原文的 UTF-8 Base64 编码，服务端解码后再做只读校验与执行。旧的明文 `sql` 字段不再接受，传入会返回 400 并提示改用 `sqlBase64`；编码非法同样返回 400。Base64 只是传输编码而非加密，链路机密性仍需 HTTPS。
+解密后的查询请求沿用 `sqlBase64` 字段，内容为 SQL 原文的 UTF-8 Base64 编码。服务端解码后执行只读校验与查询。逻辑字段缺失或编码非法时返回 400。
 
 | 方法 | 路径 | 功能 |
 | --- | --- | --- |
@@ -443,14 +471,12 @@ python3 git-sync/git_bundle_exporter.py --config git-sync/exporter-config.exampl
 }
 ```
 
-执行查询的请求示例（`sqlBase64` = SQL 原文的 UTF-8 Base64，报文中不出现 SQL 明文）：
+执行查询时，CLI 会加密包含 `sqlBase64` 的逻辑请求体：
 
 ```bash
 SQL_B64=$(printf '%s' "SELECT id, status FROM orders WHERE status = 'PAID'" | base64 -w 0)
-curl -X POST http://127.0.0.1:9090/api/databases/order-db/query \
-  -H "Content-Type: application/json" \
-  -H "X-Deploy-Token: your-token" \
-  -d "{\"sqlBase64\":\"$SQL_B64\",\"maxRows\":200}"
+qd --method POST --path "/api/databases/order-db/query" \
+  --json "{\"sqlBase64\":\"$SQL_B64\",\"maxRows\":200}"
 ```
 
 ### Oracle 连接与查询

@@ -31,16 +31,24 @@ flowchart TD
 
 - **默认服务根地址 (`BaseUrl`)**：`https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy`
 - **接口路径前缀**：`${BaseUrl}/api/projects`（即 `https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api/projects`）
-- 若服务端配置了 `quick-deploy.api-token`，所有 `/api/**` 请求须携带请求头 `X-Deploy-Token: <token>`。
+- 客户端通过 HTTPS 提交加密报文。配置 `QUICK_DEPLOY_API_CLIENT` 指向发行包的 `quick-deploy-api-client.jar`，通过 `QUICK_DEPLOY_API_TOKEN` 提供访问令牌。
+
+使用 Bash 示例前配置客户端路径和目标地址：
+
+```bash
+export QUICK_DEPLOY_BASE_URL='https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy'
+export QUICK_DEPLOY_API_CLIENT='/path/to/quick-deploy-api-client.jar'
+qd() { java -jar "$QUICK_DEPLOY_API_CLIENT" "$@"; }
+```
 
 ### 1. 查询已注册项目
 
 ```bash
 # 查看所有项目列表
-curl -k -s "https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api/projects"
+qd --method GET --path "/api/projects"
 
 # 查看指定项目详情（确认 remoteServers、buildArgs、subModulePath、latestBuildId 等）
-curl -k -s "https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api/projects/policy-admin"
+qd --method GET --path "/api/projects/policy-admin"
 ```
 
 ### 2. 注册或更新项目配置 (`POST /api/projects`)
@@ -48,9 +56,8 @@ curl -k -s "https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api/proj
 首次部署项目或需调整构建参数/目标服务器时，调用 `POST /api/projects`。针对 `policy-center-parent` 多模块聚合工程，需将整个父工程源码打包上传，并通过 `subModulePath` 指定要构建与部署的子服务（如 `policy-gateway`、`policy-query`、`policy-ingest`、`policy-admin`）：
 
 ```bash
-curl -k -X POST "https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api/projects" \
-  -H "Content-Type: application/json" \
-  -d '{
+qd --method POST --path "/api/projects" \
+  --json '{
     "projectId": "policy-admin",
     "name": "保单中心-运营管理后台服务",
     "buildTool": "MAVEN",
@@ -106,7 +113,7 @@ Quick-Deploy 仅接受 `.zip` 格式的源码包，且解压后根目录必须�
 
 ### 快速方式：使用内置 PowerShell 自动化脚本（推荐）
 
-脚本路径：[`scripts/quick-deploy.ps1`](./scripts/quick-deploy.ps1)（默认 `BaseUrl` 已配置为 `https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy`）
+脚本路径：[`scripts/quick-deploy.ps1`](./scripts/quick-deploy.ps1)（使用 `-ApiClientJar` 或 `QUICK_DEPLOY_API_CLIENT` 指定发行包客户端，默认 `BaseUrl` 已配置为 `https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy`）
 
 ```powershell
 # 0. 查询远程服务上已注册的所有项目列表
@@ -162,29 +169,28 @@ powershell -ExecutionPolicy Bypass -File d:\IdeaProjects\policy-center-parent\.a
 
 ---
 
-### 原生 `curl` 接口调用方式
+### 加密客户端调用方式
 
 #### 模式 A：一键全链路接口 (`POST /api/projects/{projectId}/pipeline`)
 一次请求串行完成：**上传解压源码 -> 同步编译打包 -> SFTP 上传产物 -> SSH 远程重启并校验存活**。
 
 ```bash
-curl -k -X POST "https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api/projects/policy-admin/pipeline?version=v1.0.2" \
-  -F "file=@./policy-center-src.zip"
+qd --method POST --path "/api/projects/policy-admin/pipeline?version=v1.0.2" \
+  --upload "./policy-center-src.zip"
 ```
 
 #### 模式 B：分步调用（上传 -> 编译 -> 部署）
 
 1. **上传源码包 (`POST /api/projects/{projectId}/upload`)**：
    ```bash
-   curl -k -X POST "https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api/projects/policy-admin/upload?version=v1.0.1" \
-     -F "file=@./policy-center-src.zip"
+   qd --method POST --path "/api/projects/policy-admin/upload?version=v1.0.1" \
+     --upload "./policy-center-src.zip"
    ```
 2. **触发编译 (`POST /api/projects/{projectId}/build`)**：
    ```bash
    # async=false 同步等待编译结果；autoDeploy=false 仅编译归档不触发部署
-   curl -k -X POST "https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api/projects/policy-admin/build" \
-     -H "Content-Type: application/json" \
-     -d '{
+   qd --method POST --path "/api/projects/policy-admin/build" \
+     --json '{
        "async": false,
        "autoDeploy": false,
        "customBuildArgs": ""
@@ -193,21 +199,19 @@ curl -k -X POST "https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api
 3. **SFTP 分发并 SSH 重启 (`POST /api/projects/{projectId}/deploy`)**：
    ```bash
    # 请求体留空 {} 默认部署该项目最近一次成功的构建产物到所有远程节点
-   curl -k -X POST "https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api/projects/policy-admin/deploy" \
-     -H "Content-Type: application/json" \
-     -d '{}'
+   qd --method POST --path "/api/projects/policy-admin/deploy" \
+     --json '{}'
    ```
 
 #### 模式 C：指定历史版本一键回滚 (`POST /api/projects/{projectId}/deploy`)
 
 ```bash
 # 1. 先查询历史构建记录，获取目标 buildId
-curl -k -s "https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api/projects/policy-admin/builds"
+qd --method GET --path "/api/projects/policy-admin/builds"
 
 # 2. 指定历史 buildId（可选指定单个节点 serverId 灰度验证）一键回滚
-curl -k -X POST "https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api/projects/policy-admin/deploy" \
-  -H "Content-Type: application/json" \
-  -d '{
+qd --method POST --path "/api/projects/policy-admin/deploy" \
+  --json '{
     "buildId": "b20261026_174740_972",
     "serverId": "node-1"
   }'
@@ -221,25 +225,25 @@ curl -k -X POST "https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api
 
 1. **检查远程运行状态 (`GET /api/projects/{projectId}/status`)**：
    ```bash
-   curl -k -s "https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api/projects/policy-admin/status"
+   qd --method GET --path "/api/projects/policy-admin/status"
    ```
    - 核验响应中 `data.overallStatus` 是否为 `"RUNNING"`。
    - 检查 `data.nodes[]` 中每个节点的 `status`（`RUNNING` / `STOPPED` / `FAILED`）、`remotePid`、`deployedBuildId`、`uptime` 与 `commandLine`。
 2. **查看远程运行日志 (`GET /api/projects/{projectId}/logs`)**：
    ```bash
-   curl -k -s "https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api/projects/policy-admin/logs?serverId=node-1&lines=200"
+   qd --method GET --path "/api/projects/policy-admin/logs?serverId=node-1&lines=200"
    ```
 3. **查看编译构建日志（当编译失败 `exitCode != 0` 时）**：
    ```bash
-   curl -k -s "https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api/projects/policy-admin/builds/{buildId}/log?lines=200"
+   qd --method GET --path "/api/projects/policy-admin/builds/{buildId}/log?lines=200"
    ```
 4. **远程重启与停止**：
    ```bash
    # SSH 远程重启指定节点（省略 serverId 则重启全部节点）
-   curl -k -X POST "https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api/projects/policy-admin/restart?serverId=node-1"
+   qd --method POST --path "/api/projects/policy-admin/restart?serverId=node-1"
 
    # SSH 远程停止指定节点（省略 serverId 则停止全部节点）
-   curl -k -X POST "https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api/projects/policy-admin/stop?serverId=node-1"
+   qd --method POST --path "/api/projects/policy-admin/stop?serverId=node-1"
    ```
 
 ---

@@ -19,6 +19,7 @@
 
     <modules>
         <module>console-plugin-api</module>
+        <module>console-api</module>
         <module>database-plugin</module>
         <module>deploy-plugin</module>
         <module>git-mirror-plugin</module>
@@ -34,6 +35,11 @@
 
     <dependencyManagement>
         <dependencies>
+            <dependency>
+                <groupId>com.example</groupId>
+                <artifactId>console-api</artifactId>
+                <version>${project.version}</version>
+            </dependency>
             <dependency>
                 <groupId>com.example</groupId>
                 <artifactId>console-plugin-api</artifactId>
