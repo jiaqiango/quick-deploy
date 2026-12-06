@@ -1,6 +1,7 @@
 package com.example.quickdeploy.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.validation.constraints.NotBlank;
 import java.util.ArrayList;
 import java.util.List;
@@ -56,6 +57,10 @@ public class RemoteServerConfig {
      * 远程服务器上的 java 可执行文件路径（默认 java，也可指定绝对路径如 /usr/local/jdk17/bin/java）
      */
     private String remoteJavaBin = "java";
+
+    /** 节点应用参数。null 继承项目参数，空字符串表示无参数。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String appArgs;
 
     /**
      * 自定义远程重启命令（可选，例如 "systemctl restart order-service" 或 "sh /opt/apps/order/restart.sh"；
@@ -169,6 +174,14 @@ public class RemoteServerConfig {
 
     public void setRemoteJavaBin(String remoteJavaBin) {
         this.remoteJavaBin = remoteJavaBin;
+    }
+
+    public String getAppArgs() {
+        return appArgs;
+    }
+
+    public void setAppArgs(String appArgs) {
+        this.appArgs = appArgs;
     }
 
     public String getCustomRestartCommand() {

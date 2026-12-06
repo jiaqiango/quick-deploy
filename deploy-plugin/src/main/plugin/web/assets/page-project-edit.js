@@ -18,6 +18,7 @@
     const bannerEl = document.getElementById('pe-banner');
 
     let serverRows = [];
+    let projectAppArgs = '';
     let historical = false;
 
     if (isEditMode) {
@@ -40,6 +41,7 @@
         privateKeyPassphrase: '',
         remoteDeployDir: '',
         remoteJavaBin: 'java',
+        appArgs: null,
         entryPort: 8080,
         pluginJavaBin: 'java',
         trustedProxyAddresses: [],
@@ -103,6 +105,8 @@
         const el = block.querySelector('.' + cls);
         return el ? el.value : '';
       };
+      const appArgs = get('s-appArgs').trim();
+      const inheritsAppArgs = serverRows[idx].appArgs == null && appArgs === projectAppArgs;
       serverRows[idx] = {
         serverId: get('s-serverId').trim(),
         nodeType: get('s-nodeType') || 'SSH',
@@ -115,6 +119,7 @@
         privateKeyPassphrase: get('s-privateKeyPassphrase'),
         remoteDeployDir: get('s-remoteDeployDir').trim(),
         remoteJavaBin: get('s-remoteJavaBin').trim() || 'java',
+        appArgs: inheritsAppArgs ? null : appArgs,
         entryPort: Number(get('s-entryPort')) || 0,
         pluginJavaBin: get('s-pluginJavaBin').trim() || 'java',
         trustedProxyAddresses: get('s-trustedProxyAddresses').split(',').map((value) => value.trim()).filter(Boolean),
@@ -208,6 +213,10 @@
           '      <label class="form-label">' + (isLocal ? '本地 Java 路径' : '远程 Java 路径') + ' (remoteJavaBin)</label>' +
           '      <input type="text" class="input mono s-remoteJavaBin" value="' + ui.escapeHtml(s.remoteJavaBin || 'java') + '" placeholder="java 或 /usr/local/jdk17/bin/java">' +
           '    </div>' +
+          '    <div class="form-group' + (isStatic ? ' hidden' : '') + '" style="grid-column:1 / -1;">' +
+          '      <label class="form-label" for="node-app-args-' + idx + '">应用启动参数 (appArgs)</label>' +
+          '      <input type="text" class="input mono s-appArgs" id="node-app-args-' + idx + '" value="' + ui.escapeHtml(s.appArgs ?? projectAppArgs) + '" placeholder="例如 --spring.profiles.active=prod">' +
+          '    </div>' +
           '    <div class="form-group' + (isPlugin ? '' : ' hidden') + '">' +
           '      <label class="form-label">固定访问端口 (entryPort) <span class="required">*</span></label>' +
           '      <input type="number" class="input mono s-entryPort" value="' + ui.escapeHtml(s.entryPort || '') + '" min="1024" max="65535" placeholder="例如 8080">' +
@@ -226,6 +235,7 @@
           '    <div class="form-group' + (isPlugin ? ' hidden' : '') + '" style="grid-column:span 2;">' +
           '      <label class="form-label">自定义重启/重载命令 (customRestartCommand，可选)</label>' +
           '      <input type="text" class="input mono s-customRestartCommand" value="' + ui.escapeHtml(s.customRestartCommand || '') + '" placeholder="' + (isStatic ? '留空仅替换静态文件，或填 nginx -s reload' : '留空启用默认 PID 托管启停，或填 systemctl restart xxx') + '">' +
+          (isPlugin || isStatic ? '' : '      <span class="form-hint">设置节点参数后，自定义脚本可通过 <code class="tag-code">APP_ARGS</code> 读取。</span>') +
           '    </div>' +
           '    <div class="form-group' + (isStatic || isPlugin ? ' hidden' : '') + '">' +
           '      <label class="form-label">自定义停止命令 (customStopCommand，可选)</label>' +
@@ -298,7 +308,7 @@
       document.getElementById('f-subModulePath').value = data.subModulePath || '';
       document.getElementById('f-artifactRelPath').value = data.artifactRelPath || '';
       document.getElementById('f-jvmOpts').value = data.jvmOpts !== undefined ? (data.jvmOpts || '') : '-Xms256m -Xmx512m';
-      document.getElementById('f-appArgs').value = data.appArgs || '';
+      projectAppArgs = String(data.appArgs ?? '').trim();
       document.getElementById('f-healthCheckUrl').value = data.healthCheckUrl || '';
       historical = Boolean(data.consoleSelfUpdate);
       document.getElementById('btn-save-project').disabled = historical;
@@ -330,7 +340,7 @@
         subModulePath: document.getElementById('f-subModulePath').value.trim(),
         artifactRelPath: document.getElementById('f-artifactRelPath').value.trim(),
         jvmOpts: tool === 'STATIC' ? '' : document.getElementById('f-jvmOpts').value.trim(),
-        appArgs: tool === 'STATIC' ? '' : document.getElementById('f-appArgs').value.trim(),
+        appArgs: projectAppArgs || undefined,
         healthCheckUrl: document.getElementById('f-healthCheckUrl').value.trim(),
         remoteServers: serverRows.map((s, idx) => ({
           serverId: s.serverId || ('node-' + (idx + 1)),
@@ -344,6 +354,7 @@
           privateKeyPassphrase: s.privateKeyPassphrase || '',
           remoteDeployDir: s.remoteDeployDir,
           remoteJavaBin: s.remoteJavaBin || 'java',
+          appArgs: s.appArgs ?? undefined,
           entryPort: s.entryPort || 0,
           pluginJavaBin: s.pluginJavaBin || 'java',
           trustedProxyAddresses: s.trustedProxyAddresses || [],
@@ -404,10 +415,10 @@
         offlineBuild: false,
         subModulePath: '',
         jvmOpts: '-Xms512m -Xmx1024m -XX:+UseG1GC',
-        appArgs: '--spring.profiles.active=prod --server.port=8081',
         remoteServers: [{
           serverId: 'node-1', host: '192.168.10.21', port: 22, username: 'appuser',
-          authType: 'PASSWORD', password: '', remoteDeployDir: '/opt/apps/order-service', remoteJavaBin: 'java'
+          authType: 'PASSWORD', password: '', remoteDeployDir: '/opt/apps/order-service', remoteJavaBin: 'java',
+          appArgs: '--spring.profiles.active=prod --server.port=8081'
         }]
       },
       'maven-multi': {
@@ -422,10 +433,10 @@
         jdkHome: '/usr/local/jdk17',
         subModulePath: 'policy-admin',
         jvmOpts: '-Xms512m -Xmx1024m -XX:+UseG1GC',
-        appArgs: '--spring.profiles.active=sit',
         remoteServers: [{
           serverId: 'node-1', host: '192.168.10.21', port: 22, username: 'appuser',
-          authType: 'PASSWORD', password: '', remoteDeployDir: '/opt/apps/policy-admin', remoteJavaBin: '/usr/local/jdk17/bin/java'
+          authType: 'PASSWORD', password: '', remoteDeployDir: '/opt/apps/policy-admin', remoteJavaBin: '/usr/local/jdk17/bin/java',
+          appArgs: '--spring.profiles.active=sit'
         }]
       },
       'gradle': {
@@ -438,10 +449,10 @@
         offlineBuild: false,
         subModulePath: '',
         jvmOpts: '-Xms512m -Xmx1024m',
-        appArgs: '--spring.profiles.active=prod',
         remoteServers: [{
           serverId: 'node-1', host: '192.168.10.22', port: 22, username: 'appuser',
-          authType: 'PASSWORD', password: '', remoteDeployDir: '/opt/apps/billing-worker', remoteJavaBin: 'java'
+          authType: 'PASSWORD', password: '', remoteDeployDir: '/opt/apps/billing-worker', remoteJavaBin: 'java',
+          appArgs: '--spring.profiles.active=prod'
         }]
       },
       'static': {
@@ -452,7 +463,6 @@
         buildArgs: '',
         subModulePath: '',
         jvmOpts: '',
-        appArgs: '',
         remoteServers: [{
           serverId: 'web-node-1', host: '192.168.10.21', port: 22, username: 'root',
           authType: 'PASSWORD', password: '', remoteDeployDir: '/usr/share/nginx/html/demo-web', customRestartCommand: ''

@@ -4,6 +4,7 @@ import com.example.quickdeploy.common.ApiResponse;
 import com.example.quickdeploy.model.BuildRecord;
 import com.example.quickdeploy.model.PipelineResult;
 import com.example.quickdeploy.model.ProjectConfig;
+import com.example.quickdeploy.model.RuntimeLogFile;
 import com.example.quickdeploy.model.RuntimeStatusInfo;
 import com.example.quickdeploy.model.SourceUploadResult;
 import com.example.quickdeploy.model.DeploymentRecord;
@@ -14,7 +15,10 @@ import com.example.quickdeploy.service.BuildService;
 import com.example.quickdeploy.service.DeployService;
 import com.example.quickdeploy.service.ProjectService;
 import com.example.quickdeploy.service.SourceUploadService;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -26,6 +30,8 @@ import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
@@ -146,6 +152,32 @@ public class DeployController {
             @RequestParam(value = "serverId", required = false) String serverId,
             @RequestParam(value = "lines", defaultValue = "200") int lines) {
         return ApiResponse.ok(deployService.tailRuntimeLogs(projectId, serverId, lines));
+    }
+
+    @GetMapping("/{projectId}/logs/files")
+    public ApiResponse<List<RuntimeLogFile>> listRuntimeLogFiles(@PathVariable String projectId,
+                                                               @RequestParam String serverId) throws IOException {
+        return ApiResponse.ok(deployService.listRuntimeLogFiles(projectId, serverId));
+    }
+
+    @GetMapping("/{projectId}/logs/download")
+    public void downloadRuntimeLogFile(@PathVariable String projectId,
+                                       @RequestParam String serverId,
+                                       @RequestParam String path,
+                                       HttpServletResponse response) throws IOException {
+        try {
+            String filename = path.substring(path.lastIndexOf('/') + 1).replaceAll("\\p{Cntrl}", "_");
+            response.setContentType(MediaType.APPLICATION_OCTET_STREAM_VALUE);
+            response.setHeader(HttpHeaders.CONTENT_DISPOSITION,
+                    ContentDisposition.attachment().filename(filename, StandardCharsets.UTF_8).build().toString());
+            deployService.downloadRuntimeLogFile(projectId, serverId, path, response.getOutputStream());
+        } catch (IOException | RuntimeException e) {
+            // The encrypted API captures the response before sending it, so failures can still return JSON.
+            if (!response.isCommitted()) {
+                response.reset();
+            }
+            throw e;
+        }
     }
 
     // ==================== 5. 一键上传+编译+部署流水线 ====================

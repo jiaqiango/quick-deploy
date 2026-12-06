@@ -18,7 +18,7 @@ public class DeployRequest {
     private String customJvmOpts;
 
     /**
-     * 临时覆盖的应用启动参数（可选，留空则使用项目配置的 appArgs）
+     * 临时覆盖本次部署的应用启动参数（可选，留空则按目标节点配置）
      */
     private String customAppArgs;
 

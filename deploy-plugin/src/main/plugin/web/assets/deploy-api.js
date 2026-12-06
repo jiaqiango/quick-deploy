@@ -1,7 +1,25 @@
 (function (global) {
   'use strict';
 
-  const { requestJson, uploadMultipart, getPrefs } = global.QD.api;
+  const { requestJson, uploadMultipart, getPrefs, getBaseUrl, getToken, ApiError } = global.QD.api;
+  const transportUrl = new URL('assets/secure-transport.js', document.baseURI).href;
+
+  async function downloadRuntimeLogFile(id, serverId, path) {
+    const query = new URLSearchParams({ serverId, path });
+    const { exchange } = await import(transportUrl);
+    const { status, body } = await exchange({
+      baseUrl: getBaseUrl(),
+      method: 'GET',
+      target: '/api/projects/' + encodeURIComponent(id) + '/logs/download?' + query,
+      apiToken: getToken()
+    });
+    if (status === 200 && body.type === 'application/octet-stream') return body;
+    if (status === 401) global.dispatchEvent(new CustomEvent('qd:unauthorized'));
+
+    const error = await new Response(body).json().catch(() => null);
+    const message = error?.message || (status === 200 ? '下载文件响应格式不正确' : 'HTTP ' + status);
+    throw new ApiError(status, error?.code ?? status, message, error);
+  }
 
   Object.assign(global.QD.api, {
     // Projects
@@ -49,6 +67,9 @@
     tailRuntimeLogs: (id, serverId, lines) =>
       requestJson('GET', '/api/projects/' + encodeURIComponent(id) + '/logs', {
         query: { serverId: serverId || undefined, lines: lines || getPrefs().logLines }
-      })
+      }),
+    listRuntimeLogFiles: (id, serverId) =>
+      requestJson('GET', '/api/projects/' + encodeURIComponent(id) + '/logs/files?' + new URLSearchParams({ serverId })),
+    downloadRuntimeLogFile
   });
 })(window);

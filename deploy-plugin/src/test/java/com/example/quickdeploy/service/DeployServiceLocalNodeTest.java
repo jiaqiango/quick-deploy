@@ -1,5 +1,6 @@
 package com.example.quickdeploy.service;
 
+import com.example.quickdeploy.common.BusinessException;
 import com.example.quickdeploy.config.DeployProperties;
 import com.example.quickdeploy.model.AppStatus;
 import com.example.quickdeploy.model.BuildRecord;
@@ -8,6 +9,7 @@ import com.example.quickdeploy.model.BuildTool;
 import com.example.quickdeploy.model.DeployNodeType;
 import com.example.quickdeploy.model.NodeRuntimeStatus;
 import com.example.quickdeploy.model.RemoteServerConfig;
+import com.example.quickdeploy.model.RuntimeLogFile;
 import com.example.quickdeploy.model.RuntimeStatusInfo;
 import com.example.quickdeploy.model.dto.DeployRequest;
 import com.example.quickdeploy.model.dto.ProjectRequest;
@@ -21,17 +23,21 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -106,6 +112,96 @@ class DeployServiceLocalNodeTest {
     }
 
     @Test
+    void listsAndDownloadsIndividualFilesFromTheSelectedNodesLogDirectory() throws Exception {
+        saveProject(null);
+        Path otherDir = tempDir.resolve("apps/other-local-node");
+        RemoteServerConfig otherNode = new RemoteServerConfig();
+        otherNode.setServerId("localhost");
+        otherNode.setNodeType(DeployNodeType.LOCAL);
+        otherNode.setRemoteDeployDir(otherDir.toString());
+        repository.updateProject("local-app", project ->
+                project.setRemoteServers(List.of(project.getRemoteServers().get(0), otherNode)));
+
+        Files.writeString(Files.createDirectories(deployDir.resolve("logs")).resolve("app.log"), "first node");
+        Path logs = Files.createDirectories(otherDir.resolve("logs"));
+        Files.writeString(logs.resolve("app.log"), "second node");
+        byte[] rotatedBytes = {0x1f, (byte) 0x8b, 0, (byte) 0xff};
+        Path nested = Files.createDirectories(logs.resolve("轮转"));
+        Files.write(nested.resolve(" 应用.log.1.gz "), rotatedBytes);
+        Path outside = Files.writeString(otherDir.resolve("outside.log"), "outside logs");
+        Files.createSymbolicLink(logs.resolve("linked.log"), outside);
+
+        List<RuntimeLogFile> files = deployService.listRuntimeLogFiles("local-app", "localhost");
+        assertEquals(List.of("app.log", "轮转/ 应用.log.1.gz "), files.stream().map(RuntimeLogFile::path).sorted().toList());
+        assertEquals(rotatedBytes.length, files.stream().filter(file -> file.path().contains("轮转")).findFirst().orElseThrow().sizeBytes());
+
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        deployService.downloadRuntimeLogFile("local-app", "localhost", "轮转/ 应用.log.1.gz ", output);
+        assertArrayEquals(rotatedBytes, output.toByteArray());
+        output.reset();
+        deployService.downloadRuntimeLogFile("local-app", "localhost", "app.log", output);
+        assertEquals("second node", output.toString(StandardCharsets.UTF_8));
+
+        for (String path : List.of("linked.log", "expired.log")) {
+            assertEquals(404, assertThrows(BusinessException.class,
+                    () -> deployService.downloadRuntimeLogFile("local-app", "localhost", path, output)).getCode());
+        }
+    }
+
+    @Test
+    void usesEachNodesLaunchArgumentsWithLegacyFallbackAndTemporaryOverride() throws Exception {
+        Files.writeString(fakeJava, """
+                #!/bin/bash
+                shift 2
+                for arg in "$@"; do printf 'ARG=%s\\n' "$arg"; done
+                exec sleep 30
+                """);
+        saveBuild("b1", Files.writeString(tempDir.resolve("app.jar"), "jar-bytes"));
+
+        Path inheritedDir = tempDir.resolve("apps/inherited");
+        Path emptyDir = tempDir.resolve("apps/empty");
+        RemoteServerConfig configured = localNode("local-1", deployDir);
+        configured.setAppArgs("  '--label=first worker'  ");
+        RemoteServerConfig inherited = localNode("local-2", inheritedDir);
+        RemoteServerConfig empty = localNode("local-3", emptyDir);
+        empty.setAppArgs("");
+        saveProject("b1", "--label=legacy", List.of(configured, inherited, empty));
+
+        RuntimeStatusInfo deployed = deployService.deploy("local-app", new DeployRequest());
+        deployed.nodes().stream().map(NodeRuntimeStatus::pid).filter(Objects::nonNull).forEach(startedPids::add);
+        assertEquals(AppStatus.RUNNING, deployed.overallStatus());
+        assertEquals(List.of("ARG=--label=first worker"), launchedArguments(deployDir));
+        assertEquals(List.of("ARG=--label=legacy"), launchedArguments(inheritedDir));
+        assertEquals(List.of(), launchedArguments(emptyDir));
+
+        DeployRequest temporary = new DeployRequest();
+        temporary.setServerId("local-1");
+        temporary.setCustomAppArgs("--label=temporary");
+        RuntimeStatusInfo redeployed = deployService.deploy("local-app", temporary);
+        redeployed.nodes().stream().map(NodeRuntimeStatus::pid).filter(Objects::nonNull).forEach(startedPids::add);
+        assertEquals(List.of("ARG=--label=first worker", "ARG=--label=temporary"), launchedArguments(deployDir));
+        assertEquals(List.of("ARG=--label=legacy"), launchedArguments(inheritedDir));
+
+        RuntimeStatusInfo restarted = deployService.restart("local-app", "local-1");
+        restarted.nodes().stream().map(NodeRuntimeStatus::pid).filter(Objects::nonNull).forEach(startedPids::add);
+        assertEquals(List.of("ARG=--label=first worker", "ARG=--label=temporary", "ARG=--label=first worker"),
+                launchedArguments(deployDir));
+    }
+
+    @Test
+    void passesConfiguredNodeArgumentsToCustomRestartScripts() throws Exception {
+        saveBuild("b1", Files.writeString(tempDir.resolve("app.jar"), "jar-bytes"));
+        RemoteServerConfig node = localNode("local-1", deployDir);
+        node.setAppArgs("'--label=night worker'");
+        node.setCustomRestartCommand("printf '%s' \"$APP_ARGS\" > node-args.txt");
+        saveProject("b1", "--label=legacy", List.of(node));
+
+        deployService.deploy("local-app", new DeployRequest());
+
+        assertEquals("'--label=night worker'", Files.readString(deployDir.resolve("node-args.txt")));
+    }
+
+    @Test
     void redeployOnLocalNodeStopsPreviousProcessAndSwitchesCurrentBuild() throws Exception {
         saveBuild("b1", Files.writeString(tempDir.resolve("app-b1.jar"), "old"));
         saveBuild("b2", Files.writeString(tempDir.resolve("app-b2.jar"), "new"));
@@ -134,20 +230,31 @@ class DeployServiceLocalNodeTest {
         assertEquals(AppStatus.RUNNING, restarted.overallStatus());
     }
 
-    private void saveProject(String latestBuildId) {
-        RemoteServerConfig node = new RemoteServerConfig();
-        node.setServerId("local-1");
-        node.setNodeType(DeployNodeType.LOCAL);
-        node.setRemoteDeployDir(deployDir.toString());
-        node.setRemoteJavaBin(fakeJava.toString());
+    private List<String> launchedArguments(Path nodeDir) throws Exception {
+        return Files.readAllLines(nodeDir.resolve("logs/app.log")).stream().filter(line -> line.startsWith("ARG=")).toList();
+    }
 
+    private RemoteServerConfig localNode(String serverId, Path directory) {
+        RemoteServerConfig node = new RemoteServerConfig();
+        node.setServerId(serverId);
+        node.setNodeType(DeployNodeType.LOCAL);
+        node.setRemoteDeployDir(directory.toString());
+        node.setRemoteJavaBin(fakeJava.toString());
+        return node;
+    }
+
+    private void saveProject(String latestBuildId) {
+        saveProject(latestBuildId, "", List.of(localNode("local-1", deployDir)));
+    }
+
+    private void saveProject(String latestBuildId, String appArgs, List<RemoteServerConfig> nodes) {
         ProjectRequest request = new ProjectRequest();
         request.setProjectId("local-app");
         request.setName("本地节点应用");
         request.setBuildTool(BuildTool.MAVEN);
         request.setJvmOpts("");
-        request.setAppArgs("");
-        request.setRemoteServers(List.of(node));
+        request.setAppArgs(appArgs);
+        request.setRemoteServers(nodes);
         projectService.saveOrUpdateProject(request);
 
         var project = repository.getProjectOrThrow("local-app");

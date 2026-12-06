@@ -120,6 +120,11 @@ public class ProjectService {
             if (!StringUtils.hasText(server.getRemoteJavaBin())) {
                 server.setRemoteJavaBin("java");
             }
+            if (server.getAppArgs() != null) {
+                String appArgs = server.getAppArgs().trim();
+                CommandUtils.parseSafeArgs(appArgs);
+                server.setAppArgs(appArgs);
+            }
             if (server.isLocal()) {
                 normalizeLocalNode(server);
                 continue;

@@ -1,16 +1,19 @@
 package com.example.quickdeploy.util;
 
 import com.example.quickdeploy.common.BusinessException;
+import com.example.quickdeploy.model.RuntimeLogFile;
 import com.example.quickdeploy.util.SshRemoteClient.SshExecResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -81,6 +84,16 @@ public final class LocalNodeClient implements NodeClient {
             throw new BusinessException(500, String.format(
                     "Local artifact copy to [%s] failed: %s", target, e.getMessage()), e);
         }
+    }
+
+    @Override
+    public List<RuntimeLogFile> listLogFiles(String directory, long timeoutSeconds) throws IOException {
+        return NodeLogFiles.listLocal(Path.of(directory));
+    }
+
+    @Override
+    public void downloadLogFile(String directory, String path, OutputStream output, long timeoutSeconds) throws IOException {
+        NodeLogFiles.downloadLocal(Path.of(directory), path, output);
     }
 
     @Override

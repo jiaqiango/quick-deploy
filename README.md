@@ -76,7 +76,6 @@ bash start.sh start
   "deploymentMode": "REMOTE_PLUGIN",
   "readinessPath": "/actuator/health/readiness",
   "jvmOpts": "-Xms256m -Xmx512m",
-  "appArgs": "--spring.profiles.active=prod",
   "remoteServers": [{
     "serverId": "node-1",
     "nodeType": "SSH",
@@ -87,6 +86,7 @@ bash start.sh start
     "privateKeyPath": "/home/deploy/.ssh/id_ed25519",
     "remoteDeployDir": "/opt/apps/order-service",
     "remoteJavaBin": "java",
+    "appArgs": "--spring.profiles.active=prod",
     "pluginJavaBin": "java",
     "entryPort": 8080,
     "trustedProxyAddresses": []
@@ -202,7 +202,6 @@ qd --method POST --path "/api/projects" \
     "offlineBuild": false,
     "mavenSettingsPath": "/opt/maven/conf/settings-intranet.xml",
     "jvmOpts": "-Xms512m -Xmx1024m -XX:+UseG1GC",
-    "appArgs": "--spring.profiles.active=prod --server.port=8081",
     "remoteServers": [
       {
         "serverId": "node-1",
@@ -214,12 +213,15 @@ qd --method POST --path "/api/projects" \
         "password": "YourSshPassword123",
         "remoteDeployDir": "/opt/apps/order-service",
         "remoteJavaBin": "/usr/local/jdk17/bin/java",
+        "appArgs": "--spring.profiles.active=prod --server.port=8081",
         "customRestartCommand": ""
       }
     ]
   }'
 ```
 > 若使用 SSH 免密私钥登录，可将 `"authType"` 设为 `"PRIVATE_KEY"`，并填写 `"privateKeyPath": "/root/.ssh/id_rsa"`。
+
+在 `remoteServers[].appArgs` 中填写每个节点的应用启动参数。省略该字段或设为 `null` 时继承旧的项目级 `appArgs`，设为 `""` 时使用空参数。部署请求中的非空 `customAppArgs` 会临时覆盖本次选中的节点。使用自定义重启命令的节点可以通过 `APP_ARGS` 环境变量读取已配置的节点参数。
 
 #### 本地节点部署 (`nodeType: "LOCAL"`)
 
@@ -232,13 +234,13 @@ qd --method POST --path "/api/projects" \
     "name": "本机演示服务",
     "buildTool": "MAVEN",
     "jvmOpts": "-Xms256m -Xmx512m",
-    "appArgs": "--server.port=8081",
     "remoteServers": [
       {
         "serverId": "local-1",
         "nodeType": "LOCAL",
         "remoteDeployDir": "/opt/apps/local-demo",
-        "remoteJavaBin": "/usr/local/jdk17/bin/java"
+        "remoteJavaBin": "/usr/local/jdk17/bin/java",
+        "appArgs": "--server.port=8081"
       }
     ]
   }'

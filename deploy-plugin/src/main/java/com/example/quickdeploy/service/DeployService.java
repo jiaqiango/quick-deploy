@@ -9,6 +9,7 @@ import com.example.quickdeploy.model.BuildTool;
 import com.example.quickdeploy.model.NodeRuntimeStatus;
 import com.example.quickdeploy.model.ProjectConfig;
 import com.example.quickdeploy.model.RemoteServerConfig;
+import com.example.quickdeploy.model.RuntimeLogFile;
 import com.example.quickdeploy.model.RuntimeStatusInfo;
 import com.example.quickdeploy.model.DeploymentMode;
 import com.example.quickdeploy.model.DeploymentRecord;
@@ -25,12 +26,15 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
@@ -109,16 +113,17 @@ public class DeployService {
 
         List<RemoteServerConfig> targetServers = selectTargetServers(project, req.getServerId());
         String jvmOpts = StringUtils.hasText(req.getCustomJvmOpts()) ? req.getCustomJvmOpts() : project.getJvmOpts();
-        String appArgs = StringUtils.hasText(req.getCustomAppArgs()) ? req.getCustomAppArgs() : project.getAppArgs();
-        // 校验参数中不含危险注入字符
+        String customAppArgs = req.getCustomAppArgs();
+        // 在任何节点开始部署前校验本次部署用到的启动参数。
         CommandUtils.parseSafeArgs(jvmOpts);
-        CommandUtils.parseSafeArgs(appArgs);
+        targetServers.forEach(server -> CommandUtils.parseSafeArgs(resolveAppArgs(project, server, customAppArgs)));
 
         List<NodeRuntimeStatus> nodeStatuses = new ArrayList<>();
         try {
             for (RemoteServerConfig server : targetServers) {
                 DeploymentPlugin plugin = project.getDeploymentMode() == DeploymentMode.REMOTE_PLUGIN ? remotePlugin : restartPlugin;
-                nodeStatuses.add(plugin.deploy(project, server, targetBuildId, localArtifact, jvmOpts, appArgs));
+                nodeStatuses.add(plugin.deploy(project, server, targetBuildId, localArtifact, jvmOpts,
+                        resolveAppArgs(project, server, customAppArgs)));
             }
         } catch (RuntimeException failure) {
             // A later node may fail after earlier nodes switched. Never retain a false cluster-wide version.
@@ -140,6 +145,13 @@ public class DeployService {
         return project.getDeploymentMode() == DeploymentMode.REMOTE_PLUGIN
                 ? buildOverallStatus(projectId, confirmedBuild, allNodes)
                 : buildOverallStatus(projectId, targetBuildId, nodeStatuses);
+    }
+
+    private static String resolveAppArgs(ProjectConfig project, RemoteServerConfig server, String customAppArgs) {
+        if (StringUtils.hasText(customAppArgs)) {
+            return customAppArgs;
+        }
+        return server.getAppArgs() != null ? server.getAppArgs() : project.getAppArgs();
     }
 
     /**
@@ -272,14 +284,16 @@ public class DeployService {
             if (StringUtils.hasText(server.getCustomRestartCommand())) {
                 log.info("Executing custom restart command on [{}]: {}",
                         node.describe(), server.getCustomRestartCommand());
+                String appArgsEnv = server.getAppArgs() == null ? "" : " APP_ARGS='" + escapeSingleQuoted(appArgs) + "'";
                 String customCmd = String.format(
                         "source /etc/profile >/dev/null 2>&1 || true; " +
                         "source ~/.bash_profile >/dev/null 2>&1 || true; " +
-                        "export DEPLOY_DIR='%s' BUILD_ID='%s' JAR_PATH='%s'; " +
+                        "export DEPLOY_DIR='%s' BUILD_ID='%s' JAR_PATH='%s'%s; " +
                         "cd '%s' && %s",
                         escapeSingleQuoted(baseDir),
                         escapeSingleQuoted(buildId),
                         escapeSingleQuoted(remoteJarPath),
+                        appArgsEnv,
                         escapeSingleQuoted(baseDir),
                         server.getCustomRestartCommand());
                 SshExecResult res = node.exec(
@@ -371,6 +385,7 @@ public class DeployService {
         ProjectConfig project = workspaceRepository.getWritableProject(projectId);
         List<RemoteServerConfig> targetServers = selectTargetServers(project, serverId);
         if (project.getDeploymentMode() == DeploymentMode.REMOTE_PLUGIN) {
+            targetServers.forEach(server -> CommandUtils.parseSafeArgs(resolveAppArgs(project, server, null)));
             // Preserve each node's actual version, including intentional partial rollbacks.
             List<NodeRuntimeStatus> statuses = new ArrayList<>();
             for (RemoteServerConfig server : targetServers) {
@@ -464,6 +479,36 @@ public class DeployService {
             }
             return Arrays.asList(result.stdout().split("\\r?\\n"));
         }
+    }
+
+    public List<RuntimeLogFile> listRuntimeLogFiles(String projectId, String serverId) throws IOException {
+        RemoteServerConfig server = selectLogFileServer(projectId, serverId);
+        try (NodeClient node = openNode(server)) {
+            return node.listLogFiles(runtimeLogDirectory(server), properties.getSshCommandTimeoutSeconds()).stream()
+                    .sorted(Comparator.comparing(RuntimeLogFile::modifiedAt).reversed().thenComparing(RuntimeLogFile::path))
+                    .toList();
+        }
+    }
+
+    public void downloadRuntimeLogFile(String projectId, String serverId, String path, OutputStream output) throws IOException {
+        RemoteServerConfig server = selectLogFileServer(projectId, serverId);
+        try (NodeClient node = openNode(server)) {
+            node.downloadLogFile(runtimeLogDirectory(server), path, output, properties.getSshCommandTimeoutSeconds());
+        }
+    }
+
+    private RemoteServerConfig selectLogFileServer(String projectId, String serverId) {
+        if (!StringUtils.hasText(serverId)) {
+            throw new BusinessException(400, "请选择部署节点");
+        }
+        ProjectConfig project = workspaceRepository.getProjectOrThrow(projectId);
+        return selectTargetServers(project, null).stream()
+                .filter(node -> serverId.equals(node.getServerId()))
+                .findFirst().orElseGet(() -> selectTargetServers(project, serverId).get(0));
+    }
+
+    private String runtimeLogDirectory(RemoteServerConfig server) {
+        return SshRemoteClient.normalizeRemotePath(server.getRemoteDeployDir()) + "/logs";
     }
 
     private void stopRemoteProcess(NodeClient node,

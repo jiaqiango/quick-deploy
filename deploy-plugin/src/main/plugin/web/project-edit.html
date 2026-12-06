@@ -133,17 +133,13 @@
       <!-- 3. 运行时启动参数 -->
       <section class="card" id="sec-runtime-opts">
         <div class="card-header">
-          <h2 class="card-title">3. 远程 JVM 与应用启动参数</h2>
+          <h2 class="card-title">3. JVM 参数与应用检查</h2>
         </div>
         <div class="card-body">
           <div class="form-grid">
-            <div class="form-group">
+            <div class="form-group full">
               <label class="form-label" for="f-jvmOpts">JVM 参数 (jvmOpts)</label>
               <input type="text" class="input mono" id="f-jvmOpts" value="-Xms256m -Xmx512m" placeholder="-Xms512m -Xmx1024m -XX:+UseG1GC">
-            </div>
-            <div class="form-group">
-              <label class="form-label" for="f-appArgs">应用启动参数 (appArgs)</label>
-              <input type="text" class="input mono" id="f-appArgs" placeholder="例如 --spring.profiles.active=prod --server.port=8081">
             </div>
             <div class="form-group full" id="grp-healthCheckUrl">
               <label class="form-label" for="f-healthCheckUrl">健康检查地址 (healthCheckUrl，预留)</label>

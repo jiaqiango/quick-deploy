@@ -344,6 +344,7 @@
         if (s.serverId === prevRlSrv) o2.selected = true;
         rlServerSel.appendChild(o2);
       });
+      document.getElementById('btn-rl-download-files').disabled = !rlServerSel.value;
     }
 
     // ==================== TAB 1: PIPELINE & STEP-BY-STEP ====================
@@ -882,6 +883,77 @@
     });
 
     // ==================== TAB 4: REMOTE LOGS ====================
+    function openRuntimeLogFiles(event) {
+      const trigger = event.currentTarget;
+      const serverId = document.getElementById('rl-server').value;
+      if (!serverId) return;
+
+      const content = document.getElementById('rl-files-template').content.cloneNode(true);
+      content.querySelector('#rl-files-location').textContent = serverId + ' · logs/';
+      const refresh = content.querySelector('#btn-rl-files-refresh');
+      const tbody = content.querySelector('#rl-files-tbody');
+      const loadFiles = () => loadRuntimeLogFiles(serverId, tbody, refresh);
+      refresh.addEventListener('click', loadFiles);
+      ui.openModal({
+        title: '下载日志',
+        large: true,
+        bodyNode: content,
+        onClose: () => trigger.focus()
+      });
+      document.getElementById('qd-modal-close').focus();
+      loadFiles();
+    }
+
+    async function loadRuntimeLogFiles(serverId, tbody, refresh) {
+      const showMessage = (message) => {
+        tbody.innerHTML = '<tr><td colspan="4" class="muted" style="text-align:center;padding:24px;">' +
+          ui.escapeHtml(message) + '</td></tr>';
+      };
+      refresh.disabled = true;
+      showMessage('正在读取日志文件…');
+      try {
+        const files = await api.listRuntimeLogFiles(state.projectId, serverId);
+        if (!files.length) {
+          showMessage('logs/ 目录下暂无日志文件');
+          return;
+        }
+        tbody.innerHTML = files.map((file) =>
+          '<tr><td class="mono">' + ui.escapeHtml(file.path) + '</td>' +
+          '<td>' + ui.fmtBytes(file.sizeBytes) + '</td>' +
+          '<td>' + ui.escapeHtml(new Date(file.modifiedAt).toLocaleString()) + '</td>' +
+          '<td><button type="button" class="btn btn-xs" aria-label="下载 ' + ui.escapeHtml(file.path) + '">下载</button></td></tr>'
+        ).join('');
+        tbody.querySelectorAll('button').forEach((button, index) => {
+          button.addEventListener('click', () => downloadRuntimeLogFile(button, serverId, files[index].path));
+        });
+      } catch (err) {
+        showMessage('读取日志文件列表失败（' + err.message + '）');
+      } finally {
+        refresh.disabled = false;
+      }
+    }
+
+    async function downloadRuntimeLogFile(button, serverId, path) {
+      button.disabled = true;
+      button.textContent = '下载中…';
+      try {
+        const file = await api.downloadRuntimeLogFile(state.projectId, serverId, path);
+        const url = URL.createObjectURL(file);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = path.slice(path.lastIndexOf('/') + 1);
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (err) {
+        ui.toast('error', '下载日志文件失败', err.message);
+      } finally {
+        button.disabled = false;
+        button.textContent = '下载';
+      }
+    }
+
     async function fetchRuntimeLogs() {
       if (!state.projectId) return;
       const serverId = document.getElementById('rl-server').value;
@@ -906,6 +978,7 @@
     }
 
     document.getElementById('btn-rl-fetch').addEventListener('click', fetchRuntimeLogs);
+    document.getElementById('btn-rl-download-files').addEventListener('click', openRuntimeLogFiles);
     document.getElementById('rl-server').addEventListener('change', fetchRuntimeLogs);
     document.getElementById('rl-lines').addEventListener('change', fetchRuntimeLogs);
     document.getElementById('rl-filter').addEventListener('input', () => {
