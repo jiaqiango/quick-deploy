@@ -15,7 +15,6 @@
   }
 
   Object.assign(global.QD.api, {
-    // Database connections and read-only queries
     listDatabases: () => requestJson('GET', '/api/databases'),
     saveDatabase: (config) => requestJson('POST', '/api/databases', { body: config }),
     deleteDatabase: (id) => requestJson('DELETE', '/api/databases/' + encodeURIComponent(id)),

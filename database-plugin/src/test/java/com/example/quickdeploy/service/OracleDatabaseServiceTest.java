@@ -72,6 +72,26 @@ class OracleDatabaseServiceTest {
     }
 
     @Test
+    void executesOracleWritesInAWritableTransaction() throws Exception {
+        service.save(request());
+        String sql = "UPDATE APP_OWNER.ORDERS SET amount = 5 WHERE id = 1";
+        when(connection.createStatement()).thenReturn(statement);
+        when(statement.getLargeUpdateCount()).thenReturn(1L);
+
+        var result = service.query("oracle-db", DatabaseQueryRequest.ofSql(sql + ";", null));
+
+        assertEquals(1L, result.affectedRows());
+        var order = inOrder(connection, statement);
+        order.verify(connection).setAutoCommit(false);
+        order.verify(statement).execute(sql);
+        order.verify(connection).commit();
+        order.verify(connection).close();
+        verify(connection, times(1)).createStatement();
+        verify(connection, never()).setReadOnly(anyBoolean());
+        verify(connection, never()).rollback();
+    }
+
+    @Test
     void listsAccessibleBusinessSchemasWithoutUsingServiceNameAsCatalog() throws Exception {
         assertEquals(1521, service.save(request()).port());
         ResultSet rows = mock(ResultSet.class);
@@ -150,11 +170,11 @@ class OracleDatabaseServiceTest {
 
     @Test
     void supportsOracleViewIdentifiersAndRejectsInlinePlSqlFunctions() {
-        assertEquals("SELECT * FROM V$SESSION", ReadOnlySqlValidator.validate("SELECT * FROM V$SESSION;", DatabaseType.ORACLE));
-        assertEquals("SELECT serial# FROM V$SESSION", ReadOnlySqlValidator.validate("SELECT serial# FROM V$SESSION", DatabaseType.ORACLE));
-        assertDoesNotThrow(() -> ReadOnlySqlValidator.validate("SELECT * FROM V$SESSION", DatabaseType.MYSQL));
-        assertThrows(BusinessException.class, () -> ReadOnlySqlValidator.validate("WITH FUNCTION f RETURN NUMBER AS BEGIN RETURN 1; END; SELECT f FROM DUAL", DatabaseType.ORACLE));
-        assertThrows(BusinessException.class, () -> ReadOnlySqlValidator.validate("SELECT 1 FROM DUAL; DELETE FROM orders", DatabaseType.ORACLE));
+        assertEquals("SELECT * FROM V$SESSION", DatabaseSqlValidator.validate("SELECT * FROM V$SESSION;", DatabaseType.ORACLE).text());
+        assertEquals("SELECT serial# FROM V$SESSION", DatabaseSqlValidator.validate("SELECT serial# FROM V$SESSION", DatabaseType.ORACLE).text());
+        assertFalse(DatabaseSqlValidator.validate("SELECT * FROM V$SESSION", DatabaseType.MYSQL).modifiesData());
+        assertThrows(BusinessException.class, () -> DatabaseSqlValidator.validate("WITH FUNCTION f RETURN NUMBER AS BEGIN RETURN 1; END; SELECT f FROM DUAL", DatabaseType.ORACLE));
+        assertThrows(BusinessException.class, () -> DatabaseSqlValidator.validate("SELECT 1 FROM DUAL; DELETE FROM orders", DatabaseType.ORACLE));
     }
 
     @ParameterizedTest

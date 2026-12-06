@@ -2,7 +2,7 @@
 
 ## 控制台加密 API（支持 HTTP / HTTPS，不校验 SSL 证书）
 
-控制台的远程部署、数据库查询、Git 摆渡和插件管理统一通过应用层加密报文访问，同时支持 HTTP 与 HTTPS 入口；客户端不校验 SSL 证书或域名，始终对请求与响应做应用层加解密。业务方法、路径、查询参数、令牌和文件名随请求密文发送，请求体、上传文件和响应均校验完整性。
+控制台的远程部署、数据库执行、Git 摆渡和插件管理统一通过应用层加密报文访问，同时支持 HTTP 与 HTTPS 入口；客户端不校验 SSL 证书或域名，始终对请求与响应做应用层加解密。业务方法、路径、查询参数、令牌和文件名随请求密文发送，请求体、上传文件和响应均校验完整性。
 
 使用 Nginx 反向代理时（无论对外提供 HTTP 还是 HTTPS），控制台宿主默认通过 HTTP `9090` 端口接收转发。同机部署时可将 `server.address` 设为 `127.0.0.1`。节点守护进程托管宿主时，Nginx 转发到守护进程的 `entryPort`。
 
@@ -428,26 +428,26 @@ python3 git-sync/git_bundle_exporter.py --config git-sync/exporter-config.exampl
 
 ---
 
-## 六、Web 数据库连接与只读查询
+## 六、Web 数据库连接与 SQL 执行
 
-启动服务后访问控制台入口下的 `/databases.html`，或点击顶部导航中的“数据库查询”。
+启动服务后访问控制台入口下的 `/databases.html`，或点击顶部导航中的“数据库执行”。
 
 1. 点击“新增”，填写连接 ID、名称、类型（MySQL / PostgreSQL / Oracle）、主机、端口、数据库名（Oracle 填服务名或 SID）及账号密码。数据库必须能从 Quick-Deploy 服务端访问。
 2. 点击“测试连接”确认配置；测试不会保存配置。点击“保存”后，连接会在服务重启后保留。
 3. 左侧列出可访问的用户表和视图，支持按表名或 Schema 筛选。点击表名即可预览数据。
-4. 在 SQL 编辑框中输入单条 `SELECT` 或 `WITH ... SELECT`，点击“执行查询”或按 `Ctrl / ⌘ + Enter`。结果显示列名、数据、返回行数和耗时；空值显示为 `NULL`。
+4. 在 SQL 编辑框中输入一条语句，点击“执行 SQL”或按 `Ctrl / ⌘ + Enter`。查询结果显示列名、数据、返回行数和耗时，空值显示为 `NULL`。修改结果显示影响行数和耗时，返回数据的修改语句会显示结果表。
 
-请使用专用数据库只读账号。服务按所选数据库方言解析 SQL 结构，支持多表 JOIN、关联子查询、多层 CTE、UNION、CASE、聚合与窗口函数；按语句和表达式类型拦截写入、锁表、多语句、变量赋值及已知有副作用的函数。查询始终运行在只读事务内，结束后回滚并关闭连接。账号权限仍是限制自定义函数等能力的依据。
+服务按所选数据库方言解析单条 SQL。查询支持多表 JOIN、关联子查询、多层 CTE、UNION、CASE、聚合与窗口函数，使用只读事务，执行结束后回滚。数据修改支持 `INSERT`、`UPDATE`、`DELETE`，以及相应方言支持的 `MERGE` 和 MySQL `REPLACE`。写入使用连接账号的权限，事务性修改成功后提交，执行出错时回滚。
 
-支持 Oracle `/*+ ... */` Hint、`--(...)` 无空格行注释、`q'[...]'` 替代引号，以及 PostgreSQL 美元引号和 `E'...'` 字符串。MySQL 执行型注释及会话变量仍禁止；MySQL 行注释 `--` 后需有空白，字符串中的反斜杠转义因依赖服务端 SQL_MODE 仍不支持，可使用成对引号或 `CHAR()`。SQL 最大 50000 字符、括号嵌套最多 128 层；未被解析器支持的语法会返回解析错误，不能绕过只读校验。
+支持 Oracle `/*+ ... */` Hint、`--(...)` 无空格行注释、`q'[...]'` 替代引号，以及 PostgreSQL 美元引号和 `E'...'` 字符串。MySQL 行注释 `--` 后需有空白，字符串转义请使用成对引号或 `CHAR()`。SQL 最大 50000 字符，括号嵌套最多 128 层。DDL、多语句、MySQL 执行型注释及会话变量会在校验阶段被拒绝。
 
-连接超时为 10 秒，查询和网络读超时为 30 秒。默认返回 200 行，可调整为 1–1000 行；最多返回 200 列，每个字段展示约 4000 字符，结果总字符数约 200 万，达到上限时页面提示截断。二进制字段显示为 Base64。表列表最多支持 5000 项，更多表可通过 SQL 筛选系统目录。
+连接超时为 10 秒，语句执行和网络读超时为 30 秒。结果表默认显示 200 行，可调整为 1–1000 行。最多返回 200 列，每个字段展示约 4000 字符，结果总字符数约 200 万，达到上限时页面提示截断。二进制字段显示为 Base64。表列表最多支持 5000 项，更多表可通过 SQL 筛选系统目录。
 
 连接配置存储在 `{quick-deploy.workspace-root}/.database-connections/connections.json`，密码以明文保存在服务端文件中，支持 POSIX 权限的平台会将目录设为 `0700`、文件设为 `0600`。接口不返回密码；编辑时省略 `password` 保留原密码，传入空字符串则清空。页面提供“清空已保存的密码”选项。删除连接只删除本地配置。
 
-接口统一使用现有的 `X-Deploy-Token` 校验（通过 `quick-deploy.api-token` 配置）。
+配置 `quick-deploy.api-token` 后，接口使用 `X-Deploy-Token` 校验。控制台用户通过同一连接执行 SQL 时，共用该连接所配置账号的数据库权限。
 
-解密后的查询请求沿用 `sqlBase64` 字段，内容为 SQL 原文的 UTF-8 Base64 编码。服务端解码后执行只读校验与查询。逻辑字段缺失或编码非法时返回 400。
+解密后的执行请求使用 `sqlBase64` 字段，内容为 SQL 原文的 UTF-8 Base64 编码。服务端解码并校验后执行，逻辑字段缺失或编码非法时返回 400。修改语句的结果字段 `affectedRows` 表示 JDBC 返回的影响行数，未提供计数时为 `-1`。返回数据的语句以结果表响应。
 
 | 方法 | 路径 | 功能 |
 | --- | --- | --- |
@@ -456,24 +456,24 @@ python3 git-sync/git_bundle_exporter.py --config git-sync/exporter-config.exampl
 | DELETE | `/api/databases/{id}` | 删除连接配置 |
 | POST | `/api/databases/test` | 测试提交的连接配置，不保存 |
 | GET | `/api/databases/{id}/tables` | 查询用户表和视图 |
-| POST | `/api/databases/{id}/query` | 执行只读查询，SQL 以 `sqlBase64` 传输 |
+| POST | `/api/databases/{id}/query` | 执行单条查询或数据修改语句，SQL 以 `sqlBase64` 传输 |
 
 保存连接的请求示例（不传 `port` 时使用 MySQL `3306` / PostgreSQL `5432` / Oracle `1521`）：
 
 ```json
 {
   "connectionId": "order-db",
-  "name": "订单只读库",
+  "name": "订单开发库",
   "type": "MYSQL",
   "host": "192.168.10.20",
   "port": 3306,
   "database": "orders",
-  "username": "readonly_user",
+  "username": "orders_dev",
   "password": "your-password"
 }
 ```
 
-执行查询时，CLI 会加密包含 `sqlBase64` 的逻辑请求体：
+执行 SQL 时，CLI 会加密包含 `sqlBase64` 的逻辑请求体。
 
 ```bash
 SQL_B64=$(printf '%s' "SELECT id, status FROM orders WHERE status = 'PAID'" | base64 -w 0)
@@ -481,25 +481,25 @@ qd --method POST --path "/api/databases/order-db/query" \
   --json "{\"sqlBase64\":\"$SQL_B64\",\"maxRows\":200}"
 ```
 
-### Oracle 连接与查询
+### Oracle 连接与执行
 
 选择 `Oracle` 后，页面默认端口为 `1521`，“服务名 / SID”通常填写服务名（例如 `orclpdb1` 或 `orcl.example.com`）；使用 SID 时填写 `SID:ORCL`。服务名和 SID 仅支持字母、数字、下划线、点、`$`、`#` 和连字符。接口沿用 `database` 字段：
 
 ```json
 {
   "connectionId": "oracle-orders",
-  "name": "Oracle 订单只读库",
+  "name": "Oracle 订单开发库",
   "type": "ORACLE",
   "host": "192.168.10.30",
   "database": "orclpdb1",
-  "username": "APP_READER",
+  "username": "APP_DEVELOPER",
   "password": "your-password"
 }
 ```
 
 服务已包含 Oracle JDBC Thin 驱动，支持服务名和 SID 连接，无需安装 Oracle 客户端。连接格式依据 [Oracle JDBC 文档](https://docs.oracle.com/en/database/oracle/oracle-database/21/jajdb/oracle/jdbc/OracleDriver.html)。
 
-Oracle 连接测试和默认查询使用 `SELECT 1 FROM DUAL`，每次操作先执行 `SET TRANSACTION READ ONLY`，结束后回滚并关闭连接。表列表显示账号可访问的业务 Schema 中的表和视图，过滤常见系统 Schema；若只读账号通过授权访问其他用户的表，可直接点击表名，或查询 `SELECT * FROM "APP_OWNER"."ORDERS"`。支持 `V$SESSION` 等 Oracle 标识符（需数据库授权），提交 SQL 末尾的单个分号会移除后再交给 JDBC 执行。
+Oracle 连接测试和默认查询使用 `SELECT 1 FROM DUAL`。连接测试、表浏览和查询在 `SET TRANSACTION READ ONLY` 事务中运行。表列表显示账号可访问的业务 Schema 中的表和视图，过滤常见系统 Schema。可点击表名预览，跨 Schema 查询可使用 `SELECT * FROM "APP_OWNER"."ORDERS"`。支持 `V$SESSION` 等 Oracle 标识符（需数据库授权），SQL 末尾的单个分号会移除后再交给 JDBC 执行。
 
 复杂 Oracle 查询可使用 `DECODE`、`NVL`、`date'2026-10-01'`、`START WITH / CONNECT BY`、`PIVOT / UNPIVOT`、`LISTAGG ... WITHIN GROUP`、`GROUPING SETS`、旧式外连接 `(+)`、Flashback 与分页。通过校验后保留原 SQL、Hint 和注释，只移除 JDBC 不需要的末尾分号，不重写查询逻辑。重复列名按原顺序分别显示，不会互相覆盖。含关联子查询、逗号连接混用 LEFT JOIN 的完整保单查询已有脱敏回归用例。
 
@@ -509,7 +509,7 @@ Oracle 连接测试和默认查询使用 `SELECT 1 FROM DUAL`，每次操作先�
 
 ## 七、控制台业务插件热更
 
-控制台宿主负责固定入口、鉴权、导航与插件管理。远程部署、数据库查询和 Git 摆渡分别运行在同一 JVM 内的独立 Spring MVC 上下文中。部署节点上的 `remote-plugin` 继续通过 SSH/SFTP 管理目标应用的发布与切流。宿主可以在业务插件目录为空时启动。
+控制台宿主负责固定入口、鉴权、导航与插件管理。远程部署、数据库执行和 Git 摆渡分别运行在同一 JVM 内的独立 Spring MVC 上下文中。部署节点上的 `remote-plugin` 继续通过 SSH/SFTP 管理目标应用的发布与切流。宿主可以在业务插件目录为空时启动。
 
 | 插件 ID | 页面 | 现有 API |
 | --- | --- | --- |

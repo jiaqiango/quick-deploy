@@ -5,8 +5,12 @@
     const { api, ui } = global.QD;
     ui.initShell('databases');
     const el = (id) => document.getElementById('db-' + id);
-    const state = { connections: [], selectedId: '', tables: [], editingId: null, version: 0, querying: false, formBusy: false, tableRequest: 0 };
+    const state = {
+      connections: [], selectedId: '', tables: [], editingId: null, version: 0,
+      executing: false, formBusy: false, loadingConnections: false, tableRequest: 0
+    };
     const selected = () => state.connections.find((c) => c.connectionId === state.selectedId);
+    const isBusy = () => state.executing || state.formBusy || state.loadingConnections;
 
     function message(target, kind, text) {
       target.replaceChildren();
@@ -19,16 +23,16 @@
 
     function updateActions() {
       const hasConnection = Boolean(selected());
-      ['edit', 'delete', 'tables-refresh', 'run'].forEach((id) => { el(id).disabled = !hasConnection || state.querying || state.formBusy; });
-      ['select', 'new', 'refresh'].forEach((id) => { el(id).disabled = state.querying || state.formBusy; });
-      ['test', 'save', 'cancel'].forEach((id) => { el(id).disabled = state.querying || state.formBusy; });
-      el('run').textContent = state.querying ? '查询中…' : '执行查询';
-      el('tables').querySelectorAll('button').forEach((button) => { button.disabled = state.querying || state.formBusy; });
+      const busy = isBusy();
+      ['edit', 'delete', 'tables-refresh', 'run'].forEach((id) => { el(id).disabled = !hasConnection || busy; });
+      ['select', 'new', 'refresh', 'test', 'save', 'cancel'].forEach((id) => { el(id).disabled = busy; });
+      el('run').textContent = state.executing ? '执行中…' : '执行 SQL';
+      el('tables').querySelectorAll('button').forEach((button) => { button.disabled = busy; });
     }
 
     function resetResult() {
       el('result-summary').textContent = '';
-      el('result').innerHTML = '<div class="empty-state"><h3>准备查询</h3><p>选择表名预览数据，或输入 SQL 后执行查询。</p></div>';
+      el('result').innerHTML = '<div class="empty-state"><h3>准备执行</h3><p>点击表名预览数据或输入 SQL。</p></div>';
     }
 
     function chooseConnection(id) {
@@ -47,6 +51,9 @@
     }
 
     async function loadConnections(preferredId) {
+      if (state.loadingConnections || state.executing) return;
+      state.loadingConnections = true;
+      updateActions();
       try {
         const configs = await api.listDatabases();
         state.connections = configs || [];
@@ -61,6 +68,9 @@
       } catch (error) {
         ui.updateConnectionPill(error.status === 401 ? 'warn' : 'err', '连接异常');
         message(el('banner'), 'danger', '加载连接失败：' + error.message + '。可点击“刷新连接”重试。');
+      } finally {
+        state.loadingConnections = false;
+        updateActions();
       }
     }
 
@@ -110,7 +120,7 @@
     }
 
     async function submitConfig(testOnly) {
-      if (state.formBusy || state.querying || !el('form').reportValidity()) return;
+      if (isBusy() || !el('form').reportValidity()) return;
       const config = formPayload();
       if (!state.editingId && state.connections.some((item) => item.connectionId === config.connectionId)) {
         message(el('form-status'), 'danger', '连接 ID 已存在，请使用其他 ID 或编辑已有连接。');
@@ -170,36 +180,43 @@
         button.className = 'btn database-table-button';
         button.textContent = (table.schema ? table.schema + '.' : '') + table.name + (table.type === 'VIEW' ? ' · 视图' : '');
         button.title = '预览 ' + button.textContent;
-        button.disabled = state.querying || state.formBusy;
+        button.disabled = isBusy();
         button.addEventListener('click', () => {
-          if (state.querying || state.formBusy) return;
+          if (isBusy()) return;
           el('sql').value = table.previewSql;
-          runQuery();
+          runSql();
         });
         el('tables').appendChild(button);
       });
     }
 
-    async function runQuery() {
-      if (!selected() || state.querying || state.formBusy) return;
+    async function runSql() {
+      if (!selected() || isBusy()) return;
       const sql = el('sql').value.trim();
       if (!sql) { ui.toast('warning', '请输入 SQL 语句'); return; }
-      state.querying = true;
+      state.executing = true;
       const version = state.version;
       updateActions();
-      el('result-summary').textContent = '查询中…';
-      el('result').innerHTML = '<div class="empty-state"><h3>正在查询…</h3><p>最多等待 30 秒。</p></div>';
+      el('result-summary').textContent = '执行中…';
+      el('result').innerHTML = '<div class="empty-state"><h3>正在执行 SQL…</h3><p>语句执行超时为 30 秒。</p></div>';
       try {
         const result = await api.queryDatabase(state.selectedId, { sql, maxRows: Number(el('max-rows').value) });
         if (version !== state.version) return;
-        el('result-summary').textContent = result.rowCount + ' 行 · ' + result.elapsedMs + ' ms';
-        renderResult(result);
+        const duration = result.elapsedMs + ' ms';
+        if (result.affectedRows != null) {
+          const count = result.affectedRows >= 0 ? '影响 ' + result.affectedRows + ' 行 · ' : '';
+          el('result-summary').textContent = count + duration;
+          message(el('result'), 'success', '修改已提交。');
+        } else {
+          el('result-summary').textContent = '返回 ' + result.rowCount + ' 行 · ' + duration;
+          renderResult(result);
+        }
       } catch (error) {
         if (version !== state.version) return;
-        el('result-summary').textContent = '查询失败';
+        el('result-summary').textContent = '执行失败';
         message(el('result'), 'danger', error.message);
       } finally {
-        state.querying = false;
+        state.executing = false;
         updateActions();
       }
     }
@@ -207,7 +224,7 @@
     function renderResult(result) {
       const target = el('result');
       target.replaceChildren();
-      if (result.truncated) message(target, 'warning', '结果已截断：达到返回行数、字段长度或结果大小上限。可添加 WHERE 条件或减少查询字段。');
+      if (result.truncated) message(target, 'warning', '已达到返回行数、字段长度或结果大小上限，结果已截断。');
       const wrap = document.createElement('div');
       wrap.className = 'table-wrap database-results';
       const table = document.createElement('table');
@@ -231,7 +248,7 @@
       if (!result.rows.length) {
         const cell = body.insertRow().insertCell();
         cell.colSpan = Math.max(1, result.columns.length);
-        cell.textContent = '查询成功，没有匹配的数据。';
+        cell.textContent = '执行成功，未返回数据。';
         cell.className = 'muted';
       }
       wrap.appendChild(table);
@@ -252,13 +269,18 @@
     el('clear-password').addEventListener('change', () => { el('password').disabled = el('clear-password').checked; if (el('password').disabled) el('password').value = ''; });
     el('tables-refresh').addEventListener('click', loadTables);
     el('table-filter').addEventListener('input', renderTables);
-    el('run').addEventListener('click', runQuery);
-    el('sql').addEventListener('keydown', (event) => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); runQuery(); } });
+    el('run').addEventListener('click', runSql);
+    el('sql').addEventListener('keydown', (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+        event.preventDefault();
+        if (!event.repeat) runSql();
+      }
+    });
     el('delete').addEventListener('click', async () => {
       const config = selected();
       if (!config) return;
       const confirmed = await ui.confirmAction({ title: '删除数据库连接', message: '删除“' + config.name + '”的连接配置？数据库中的表和数据会保留。', danger: true });
-      if (!confirmed || state.querying || state.formBusy) return;
+      if (!confirmed || isBusy()) return;
       state.formBusy = true;
       updateActions();
       try {

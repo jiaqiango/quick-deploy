@@ -4,19 +4,22 @@ import com.example.quickdeploy.common.BusinessException;
 import com.example.quickdeploy.model.DatabaseType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class ReadOnlySqlValidatorTest {
+class DatabaseSqlValidatorTest {
     @Test
     void acceptsTheFullPolicyQueryAndPreservesAllSqlExceptTheJdbcDelimiter() throws Exception {
         try (var resource = getClass().getResourceAsStream("/sql/oracle-policy-query.sql")) {
             assertNotNull(resource);
             String sql = new String(resource.readAllBytes(), StandardCharsets.UTF_8);
-            assertEquals(sql.substring(0, sql.lastIndexOf(';')), ReadOnlySqlValidator.validate(sql, DatabaseType.ORACLE));
+            var validated = DatabaseSqlValidator.validate(sql, DatabaseType.ORACLE);
+            assertEquals(sql.substring(0, sql.lastIndexOf(';')), validated.text());
+            assertFalse(validated.modifiesData());
         }
     }
 
@@ -39,7 +42,7 @@ class ReadOnlySqlValidatorTest {
             "SELECT * FROM (SELECT id FROM orders UNION ALL SELECT id FROM archived_orders) WHERE ROWNUM <= 100"
     })
     void acceptsComplexOracleReadOnlyQueries(String sql) {
-        assertDoesNotThrow(() -> ReadOnlySqlValidator.validate(sql, DatabaseType.ORACLE));
+        assertFalse(DatabaseSqlValidator.validate(sql, DatabaseType.ORACLE).modifiesData());
     }
 
     @ParameterizedTest
@@ -51,7 +54,7 @@ class ReadOnlySqlValidatorTest {
             "SELECT substring(note FROM 1 FOR 3), REPLACE(note, 'old', 'new') FROM orders"
     })
     void acceptsComplexPostgresqlReadOnlyQueries(String sql) {
-        assertDoesNotThrow(() -> ReadOnlySqlValidator.validate(sql, DatabaseType.POSTGRESQL));
+        assertFalse(DatabaseSqlValidator.validate(sql, DatabaseType.POSTGRESQL).modifiesData());
     }
 
     @ParameterizedTest
@@ -62,7 +65,23 @@ class ReadOnlySqlValidatorTest {
             "SELECT GROUP_CONCAT(DISTINCT name ORDER BY name SEPARATOR ',') FROM customers"
     })
     void acceptsComplexMysqlReadOnlyQueries(String sql) {
-        assertDoesNotThrow(() -> ReadOnlySqlValidator.validate(sql, DatabaseType.MYSQL));
+        assertFalse(DatabaseSqlValidator.validate(sql, DatabaseType.MYSQL).modifiesData());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "MYSQL | INSERT INTO orders (id, note) VALUES (1, 'new;order')",
+            "MYSQL | REPLACE INTO orders (id, note) VALUES (1, 'paid')",
+            "POSTGRESQL | UPDATE orders SET amount = 1 WHERE id = 2 RETURNING id",
+            "POSTGRESQL | WITH chosen AS (SELECT id FROM orders FOR UPDATE) DELETE FROM orders WHERE id IN (SELECT id FROM chosen)",
+            "ORACLE | INSERT INTO orders (id, note) VALUES (orders_seq.NEXTVAL, q'[new;order]')",
+            "ORACLE | INSERT ALL INTO orders (id) VALUES (id) INTO archive (id) VALUES (id) SELECT id FROM staging",
+            "ORACLE | MERGE INTO orders o USING staging s ON (o.id = s.id) WHEN MATCHED THEN UPDATE SET o.amount = s.amount"
+    })
+    void classifiesDialectDataModificationsAndPreservesOriginalSql(DatabaseType type, String sql) {
+        var validated = DatabaseSqlValidator.validate(sql + "; -- end", type);
+        assertTrue(validated.modifiesData());
+        assertEquals(sql, validated.text());
     }
 
     @ParameterizedTest
@@ -78,7 +97,7 @@ class ReadOnlySqlValidatorTest {
             "WITH nested AS (SELECT set_config('transaction_read_only', 'off', false)) SELECT * FROM nested"
     })
     void rejectsWritesLocksAndDangerousFunctionsInsideQueries(String sql) {
-        assertThrows(BusinessException.class, () -> ReadOnlySqlValidator.validate(sql, DatabaseType.POSTGRESQL));
+        assertThrows(BusinessException.class, () -> DatabaseSqlValidator.validate(sql, DatabaseType.POSTGRESQL));
     }
 
     @ParameterizedTest
@@ -89,7 +108,7 @@ class ReadOnlySqlValidatorTest {
             "SELECT * INTO backup FROM orders"
     })
     void rejectsUnsafeOracleStatements(String sql) {
-        assertThrows(BusinessException.class, () -> ReadOnlySqlValidator.validate(sql, DatabaseType.ORACLE));
+        assertThrows(BusinessException.class, () -> DatabaseSqlValidator.validate(sql, DatabaseType.ORACLE));
     }
 
     @ParameterizedTest
@@ -103,21 +122,21 @@ class ReadOnlySqlValidatorTest {
             "SELECT 1 /*M! INTO OUTFILE '/tmp/result' */"
     })
     void rejectsUnsafeMysqlStatements(String sql) {
-        assertThrows(BusinessException.class, () -> ReadOnlySqlValidator.validate(sql, DatabaseType.MYSQL));
+        assertThrows(BusinessException.class, () -> DatabaseSqlValidator.validate(sql, DatabaseType.MYSQL));
     }
 
     @Test
     void dialectLiteralsCannotHideStatementsOrUnsafeFunctionCalls() {
-        assertThrows(BusinessException.class, () -> ReadOnlySqlValidator.validate("SELECT q'[safe]' FROM DUAL; DELETE FROM orders", DatabaseType.ORACLE));
-        assertThrows(BusinessException.class, () -> ReadOnlySqlValidator.validate("SELECT $$safe$$; DELETE FROM orders", DatabaseType.POSTGRESQL));
-        assertThrows(BusinessException.class, () -> ReadOnlySqlValidator.validate("SELECT $$safe$$, pg_sleep(30)", DatabaseType.POSTGRESQL));
-        assertThrows(BusinessException.class, () -> ReadOnlySqlValidator.validate("SELECT E'safe', pg_sleep(30)", DatabaseType.POSTGRESQL));
+        assertThrows(BusinessException.class, () -> DatabaseSqlValidator.validate("SELECT q'[safe]' FROM DUAL; DELETE FROM orders", DatabaseType.ORACLE));
+        assertThrows(BusinessException.class, () -> DatabaseSqlValidator.validate("SELECT $$safe$$; DELETE FROM orders", DatabaseType.POSTGRESQL));
+        assertThrows(BusinessException.class, () -> DatabaseSqlValidator.validate("SELECT $$safe$$, pg_sleep(30)", DatabaseType.POSTGRESQL));
+        assertThrows(BusinessException.class, () -> DatabaseSqlValidator.validate("SELECT E'safe', pg_sleep(30)", DatabaseType.POSTGRESQL));
     }
 
     @Test
     void limitsNestingAndRejectsHiddenStatementTerminators() {
-        assertThrows(BusinessException.class, () -> ReadOnlySqlValidator.validate("SELECT " + "(".repeat(129) + "1" + ")".repeat(129)));
-        assertThrows(BusinessException.class, () -> ReadOnlySqlValidator.validate("SELECT 1\0; DELETE FROM orders"));
-        assertThrows(BusinessException.class, () -> ReadOnlySqlValidator.validate("SELECT 1\u001a; DELETE FROM orders"));
+        assertThrows(BusinessException.class, () -> DatabaseSqlValidator.validate("SELECT " + "(".repeat(129) + "1" + ")".repeat(129), DatabaseType.POSTGRESQL));
+        assertThrows(BusinessException.class, () -> DatabaseSqlValidator.validate("SELECT 1\0; DELETE FROM orders", DatabaseType.POSTGRESQL));
+        assertThrows(BusinessException.class, () -> DatabaseSqlValidator.validate("SELECT 1\u001a; DELETE FROM orders", DatabaseType.POSTGRESQL));
     }
 }

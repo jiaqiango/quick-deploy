@@ -98,7 +98,7 @@
         { key: 'plugins', href: 'plugins.html', label: '插件管理' },
         { key: 'projects', href: 'projects.html', label: '远程部署' },
         { key: 'git-mirrors', href: 'git-mirrors.html', label: 'Git 摆渡镜像' },
-        { key: 'databases', href: 'databases.html', label: '数据库查询' },
+        { key: 'databases', href: 'databases.html', label: '数据库执行' },
         { key: 'settings', href: 'settings.html', label: '连接设置' }
       ];
       header.className = 'topbar';

@@ -95,49 +95,63 @@ public class DatabaseService {
     public DatabaseQueryResult query(String id, DatabaseQueryRequest request) {
         String rawSql = request.decodeSql();
         DatabaseConnectionConfig config = get(id);
-        String sql = ReadOnlySqlValidator.validate(rawSql, config.type());
+        var sql = DatabaseSqlValidator.validate(rawSql, config.type());
         int maxRows = request.maxRows() == null ? 200 : request.maxRows();
         if (maxRows < 1 || maxRows > 1000) throw new BusinessException(400, "查询返回行数必须为 1–1000");
         long start = System.nanoTime();
-        return readOnly(config, connection -> {
+        return inTransaction(config, !sql.modifiesData(), connection -> {
             try (Statement statement = connection.createStatement()) {
                 statement.setQueryTimeout(30);
-                statement.setMaxRows(maxRows + 1);
                 statement.setMaxFieldSize(8192);
-                try (ResultSet result = statement.executeQuery(sql)) {
-                    ResultSetMetaData metadata = result.getMetaData();
-                    int count = metadata.getColumnCount();
-                    if (count > 200) throw new BusinessException(400, "结果超过 200 列，请在 SELECT 中指定所需字段");
-                    List<DatabaseQueryResult.Column> columns = new ArrayList<>();
-                    for (int i = 1; i <= count; i++) {
-                        columns.add(new DatabaseQueryResult.Column(metadata.getColumnLabel(i), metadata.getColumnTypeName(i)));
+                if (sql.modifiesData()) {
+                    // Apply the display limit to returned rows without limiting the write at the driver.
+                    if (!statement.execute(sql.text())) {
+                        return new DatabaseQueryResult(List.of(), List.of(), 0, maxRows, false, elapsed(start),
+                                statement.getLargeUpdateCount());
                     }
-                    List<List<Object>> rows = new ArrayList<>();
-                    int characters = 0;
-                    boolean truncated = false;
-                    while (result.next()) {
-                        if (rows.size() == maxRows || characters >= 2_000_000) {
-                            truncated = true;
-                            break;
-                        }
-                        List<Object> row = new ArrayList<>();
-                        for (int i = 1; i <= count; i++) {
-                            String value = readCell(result, metadata, i);
-                            if (value != null) {
-                                characters += value.length();
-                                if (value.length() > 4000) {
-                                    value = value.substring(0, 4000) + "… [字段已截断]";
-                                    truncated = true;
-                                }
-                            }
-                            row.add(value);
-                        }
-                        rows.add(row);
+                    try (ResultSet result = statement.getResultSet()) {
+                        return readResult(result, maxRows, start);
                     }
-                    return new DatabaseQueryResult(columns, rows, rows.size(), maxRows, truncated, elapsed(start));
+                }
+                statement.setMaxRows(maxRows + 1);
+                try (ResultSet result = statement.executeQuery(sql.text())) {
+                    return readResult(result, maxRows, start);
                 }
             }
         });
+    }
+
+    private DatabaseQueryResult readResult(ResultSet result, int maxRows, long start) throws SQLException {
+        ResultSetMetaData metadata = result.getMetaData();
+        int count = metadata.getColumnCount();
+        if (count > 200) throw new BusinessException(400, "结果超过 200 列，请指定所需返回的字段");
+        List<DatabaseQueryResult.Column> columns = new ArrayList<>();
+        for (int i = 1; i <= count; i++) {
+            columns.add(new DatabaseQueryResult.Column(metadata.getColumnLabel(i), metadata.getColumnTypeName(i)));
+        }
+        List<List<Object>> rows = new ArrayList<>();
+        int characters = 0;
+        boolean truncated = false;
+        while (result.next()) {
+            if (rows.size() == maxRows || characters >= 2_000_000) {
+                truncated = true;
+                break;
+            }
+            List<Object> row = new ArrayList<>();
+            for (int i = 1; i <= count; i++) {
+                String value = readCell(result, metadata, i);
+                if (value != null) {
+                    characters += value.length();
+                    if (value.length() > 4000) {
+                        value = value.substring(0, 4000) + "… [字段已截断]";
+                        truncated = true;
+                    }
+                }
+                row.add(value);
+            }
+            rows.add(row);
+        }
+        return new DatabaseQueryResult(columns, rows, rows.size(), maxRows, truncated, elapsed(start), null);
     }
 
     private String readCell(ResultSet result, ResultSetMetaData metadata, int index) throws SQLException {
@@ -184,32 +198,45 @@ public class DatabaseService {
     }
 
     private <T> T readOnly(DatabaseConnectionConfig config, SqlAction<T> action) {
+        return inTransaction(config, true, action);
+    }
+
+    private <T> T inTransaction(DatabaseConnectionConfig config, boolean readOnly, SqlAction<T> action) {
         try (Connection connection = client.connect(config)) {
-            if (config.type() != DatabaseType.ORACLE) connection.setReadOnly(true);
+            if (readOnly && config.type() != DatabaseType.ORACLE) connection.setReadOnly(true);
             connection.setAutoCommit(false);
+            T result;
             try {
-                if (config.type() == DatabaseType.ORACLE) {
+                if (readOnly && config.type() == DatabaseType.ORACLE) {
                     // Oracle requires an explicit transaction mode; the JDBC hint is insufficient.
                     try (Statement statement = connection.createStatement()) {
                         statement.setQueryTimeout(30);
                         statement.execute("SET TRANSACTION READ ONLY");
                     }
                 }
-                return action.run(connection);
-            } finally {
-                connection.rollback();
+                result = action.run(connection);
+                if (!readOnly) connection.commit();
+            } catch (SQLException | RuntimeException | Error failure) {
+                try {
+                    connection.rollback();
+                } catch (SQLException rollbackFailure) {
+                    failure.addSuppressed(rollbackFailure);
+                }
+                throw failure;
             }
+            if (readOnly) connection.rollback();
+            return result;
         } catch (SQLException e) {
             // Driver messages may contain credentials or submitted SQL. Do not expose them.
             String state = e.getSQLState();
             int code = config.type() == DatabaseType.ORACLE ? e.getErrorCode() : 0;
             if ((state != null && state.startsWith("28")) || code == 1017 || code == 28000 || code == 28001) throw new BusinessException(400, "数据库认证失败，请检查用户名、密码与访问权限");
-            if (e instanceof java.sql.SQLTimeoutException || "57014".equals(state) || code == 1013) throw new BusinessException(400, "数据库查询超时或已取消（最长 30 秒）");
+            if (e instanceof java.sql.SQLTimeoutException || "57014".equals(state) || code == 1013) throw new BusinessException(400, "SQL 执行超时或已取消（最长 30 秒）");
             if ((state != null && state.startsWith("08")) || code == 12505 || code == 12514 || code == 12541 || code == 17002) throw new BusinessException(400, "无法连接数据库，请检查地址、端口、库名或服务名 / SID 与网络");
-            if (code == 942) throw new BusinessException(400, "查询失败（ORA-00942）：表或视图不存在，或当前账号没有访问权限；未写 Schema 的表按当前账号解析");
-            if (code == 904) throw new BusinessException(400, "查询失败（ORA-00904）：标识符无效，请检查字段名、表名或别名");
-            if (code == 1427) throw new BusinessException(400, "查询失败（ORA-01427）：单行子查询返回多行，请检查子查询的关联条件");
-            throw new BusinessException(400, "数据库操作失败，请检查连接配置、SQL 语法及只读账号权限" +
+            if (code == 942) throw new BusinessException(400, "执行失败（ORA-00942）：表或视图不存在，或当前账号没有访问权限；未写 Schema 的表按当前账号解析");
+            if (code == 904) throw new BusinessException(400, "执行失败（ORA-00904）：标识符无效，请检查字段名、表名或别名");
+            if (code == 1427) throw new BusinessException(400, "执行失败（ORA-01427）：单行子查询返回多行，请检查子查询的关联条件");
+            throw new BusinessException(400, "数据库操作失败，请检查连接配置、SQL 语法及数据库账号权限" +
                     (code > 0 ? "（ORA-" + String.format(Locale.ROOT, "%05d", code) + "）" : "") +
                     (state != null && state.matches("[A-Z0-9]{5}") ? "（SQLState: " + state + "）" : ""));
         }

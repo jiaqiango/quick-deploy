@@ -19,7 +19,11 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.Statement;
+import java.sql.Types;
 import java.util.List;
 import java.util.UUID;
 
@@ -91,6 +95,63 @@ class DatabaseServiceTest {
         assertNull(result.rows().get(0).get(2));
         assertEquals(result.columns().get(0).name(), result.columns().get(1).name());
         assertEquals(3, result.columns().size());
+    }
+
+    @Test
+    void commitsInsertUpdateAndDeleteAndReportsAffectedRows() {
+        var insert = service.query("orders-db", DatabaseQueryRequest.ofSql("INSERT INTO orders (id, amount) VALUES (4, 1), (5, 1)", 1));
+        assertEquals(2L, insert.affectedRows());
+        assertTrue(insert.columns().isEmpty());
+        var update = service.query("orders-db", DatabaseQueryRequest.ofSql("UPDATE orders SET amount = 9.50 WHERE id IN (4, 5);", 1));
+        assertEquals(2L, update.affectedRows());
+        var read = service.query("orders-db", DatabaseQueryRequest.ofSql("SELECT amount FROM orders WHERE id = 4", 1));
+        assertEquals(List.of(List.of("9.50")), read.rows());
+        var delete = service.query("orders-db", DatabaseQueryRequest.ofSql("DELETE FROM orders WHERE id IN (4, 5)", null));
+        assertEquals(2L, delete.affectedRows());
+        assertEquals(0L, service.query("orders-db", DatabaseQueryRequest.ofSql("DELETE FROM orders WHERE id = 4", null)).affectedRows());
+    }
+
+    @Test
+    void rollsBackChangesWhenCommitFails() throws Exception {
+        Connection connection = spy(DriverManager.getConnection(jdbcUrl));
+        when(client.connect(any())).thenReturn(connection).thenAnswer(invocation -> DriverManager.getConnection(jdbcUrl));
+        doThrow(new SQLException("Could not commit", "40001")).when(connection).commit();
+
+        assertThrows(BusinessException.class,
+                () -> service.query("orders-db", DatabaseQueryRequest.ofSql("UPDATE orders SET amount = 9.50 WHERE id = 2", null)));
+        var order = inOrder(connection);
+        order.verify(connection).commit();
+        order.verify(connection).rollback();
+        order.verify(connection).close();
+        var read = service.query("orders-db", DatabaseQueryRequest.ofSql("SELECT amount FROM orders WHERE id = 2", null));
+        assertEquals(List.of(List.of("1.00")), read.rows());
+    }
+
+    @Test
+    void returnsRowsFromPostgresqlWritesWithoutApplyingTheDisplayLimitToTheStatement() throws Exception {
+        String update = "UPDATE orders SET amount = 2 WHERE id < 10 RETURNING id";
+        Connection connection = mock(Connection.class);
+        Statement statement = mock(Statement.class);
+        ResultSet rows = mock(ResultSet.class);
+        ResultSetMetaData metadata = mock(ResultSetMetaData.class);
+        when(client.connect(any())).thenReturn(connection);
+        when(connection.createStatement()).thenReturn(statement);
+        when(statement.execute(update)).thenReturn(true);
+        when(statement.getResultSet()).thenReturn(rows);
+        when(rows.getMetaData()).thenReturn(metadata);
+        when(metadata.getColumnCount()).thenReturn(1);
+        when(metadata.getColumnType(1)).thenReturn(Types.BIGINT);
+        when(rows.next()).thenReturn(true, true);
+        when(rows.getString(1)).thenReturn("2");
+
+        var result = service.query("orders-db", DatabaseQueryRequest.ofSql(update, 1));
+
+        assertEquals(List.of(List.of("2")), result.rows());
+        assertTrue(result.truncated());
+        verify(statement, never()).setMaxRows(anyInt());
+        var order = inOrder(rows, connection);
+        order.verify(rows).close();
+        order.verify(connection).commit();
     }
 
     @Test
@@ -185,10 +246,10 @@ class DatabaseServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
-            "DELETE FROM orders", "SELECT 1; DROP TABLE orders", "SELECT 1; SELECT 2",
+            "TRUNCATE TABLE orders", "SELECT 1; DROP TABLE orders", "SELECT 1; SELECT 2",
             "WITH removed AS (DELETE FROM orders RETURNING *) SELECT * FROM removed",
             "SELECT * INTO backup FROM orders", "SELECT * FROM orders FOR UPDATE", "SELECT 1 INTO OUTFILE '/tmp/data'",
-            "SELECT 1; /* comment */ DELETE FROM orders",
+            "SELECT 1; /* comment */ DELETE FROM orders", "UPDATE orders SET amount = 1; DELETE FROM orders",
             "SELECT @x := 1", "CALL procedure()", "SELECT 'unterminated",
             "SELECT 1 /* unterminated",
             "SELECT 'a\\'; DELETE FROM orders --'", "SELECT SLEEP(30)", "SELECT pg_sleep(30)"
@@ -205,6 +266,6 @@ class DatabaseServiceTest {
             "SELECT 'it''s safe'", "SELECT \"update\" FROM orders", "WITH filtered AS (SELECT 1) SELECT * FROM filtered"
     })
     void permitsQuotedKeywordsAndNormalComments(String sql) {
-        assertDoesNotThrow(() -> ReadOnlySqlValidator.validate(sql));
+        assertFalse(DatabaseSqlValidator.validate(sql, DatabaseType.POSTGRESQL).modifiesData());
     }
 }
