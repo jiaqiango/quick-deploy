@@ -1,12 +1,12 @@
 # Quick-Deploy (内网源码上传、本地编译与 SFTP/SSH 远程部署服务)
 
-## 控制台 HTTPS 与加密 API
+## 控制台加密 API（支持 HTTP / HTTPS，不校验 SSL 证书）
 
-控制台的远程部署、数据库查询、Git 摆渡和插件管理统一通过 HTTPS 和应用层加密报文访问。浏览器和发行包客户端自动加解密。业务方法、路径、查询参数、令牌和文件名随请求密文发送，请求体、上传文件和响应均校验完整性。
+控制台的远程部署、数据库查询、Git 摆渡和插件管理统一通过应用层加密报文访问，同时支持 HTTP 与 HTTPS 入口；客户端不校验 SSL 证书或域名，始终对请求与响应做应用层加解密。业务方法、路径、查询参数、令牌和文件名随请求密文发送，请求体、上传文件和响应均校验完整性。
 
-Nginx 负责对外 HTTPS 和证书配置，控制台宿主通过 HTTP 接收转发，默认端口为 `9090`。将宿主端口限制为 Nginx 可访问的范围。同机部署时可将 `server.address` 设为 `127.0.0.1`。节点守护进程托管宿主时，Nginx 转发到守护进程的 `entryPort`。
+使用 Nginx 反向代理时（无论对外提供 HTTP 还是 HTTPS），控制台宿主默认通过 HTTP `9090` 端口接收转发。同机部署时可将 `server.address` 设为 `127.0.0.1`。节点守护进程托管宿主时，Nginx 转发到守护进程的 `entryPort`。
 
-以下示例配置在现有 HTTPS `server` 中，按同机、根路径转发。`client_max_body_size` 给 500 MiB 的上传保留加密报文开销。
+以下示例配置按同机、根路径转发。`client_max_body_size` 给 500 MiB 的上传保留加密报文开销。
 
 ```nginx
 location ^~ /internal/self-update/ {
@@ -19,10 +19,10 @@ location / {
 }
 ```
 
-以下命令使用发行包中的加密客户端，需要 Java 17 或更新版本。浏览器和客户端使用 Nginx 的 HTTPS 地址。
+以下命令使用发行包中的加密客户端，需要 Java 17 或更新版本。`QUICK_DEPLOY_BASE_URL` 可填写 HTTP 或 HTTPS 地址（自签名 HTTPS 证书也会跳过校验）。
 
 ```bash
-export QUICK_DEPLOY_BASE_URL='https://deploy.example.internal'
+export QUICK_DEPLOY_BASE_URL='http://127.0.0.1:9090'
 export QUICK_DEPLOY_API_CLIENT='/opt/apps/quick-deploy/quick-deploy-api-client.jar'
 # 服务端配置访问令牌时，通过环境变量 QUICK_DEPLOY_API_TOKEN 提供
 # 管理插件时，通过 QUICK_DEPLOY_PLUGIN_ADMIN_TOKEN 提供独立管理员令牌
@@ -30,11 +30,11 @@ qd() { java -jar "$QUICK_DEPLOY_API_CLIENT" "$@"; }
 qd --method GET --path /api/projects
 ```
 
-使用发行包中的 `scripts/quick-deploy.ps1` 时，可通过 `-ApiClientJar` 或 `QUICK_DEPLOY_API_CLIENT` 指定客户端。Git 摆渡配置 `uploadUrl` 时使用 HTTPS，并设置 `apiClientJar` 或 `QUICK_DEPLOY_API_CLIENT`。需要保存响应文件时给 CLI 传入 `--output FILE`。
+使用发行包中的 `scripts/quick-deploy.ps1` 时，可通过 `-ApiClientJar` 或 `QUICK_DEPLOY_API_CLIENT` 指定客户端。Git 摆渡配置 `uploadUrl` 时支持 HTTP 或 HTTPS，并设置 `apiClientJar` 或 `QUICK_DEPLOY_API_CLIENT`。需要保存响应文件时给 CLI 传入 `--output FILE`。
 
 切换宿主时同步更新调用脚本和客户端 JAR，并重新加载已打开的控制台页面。
 
-应用层入口为 `POST /api/secure/exchange`。公钥从受信 HTTPS 上的 `GET /api/secure/key` 获取，随宿主重启更新。请求以 4 字节大端长度和 JWE 紧凑报文开头，随后按 RFC 8188 加密请求体。JWE 使用 RSA-OAEP-256 与 A256GCM，并携带独立的请求和响应记录密钥。响应中的逻辑 HTTP 状态和媒体类型也包含在密文中。宿主拒绝重复请求号、超出 120 秒时间窗口的报文以及无效或截断的密文。
+应用层入口为 `POST /api/secure/exchange`。公钥从 `GET /api/secure/key` 获取，随宿主重启更新。请求以 4 字节大端长度和 JWE 紧凑报文开头，随后按 RFC 8188 加密请求体。JWE 使用 RSA-OAEP-256 与 A256GCM，并携带独立的请求和响应记录密钥。响应中的逻辑 HTTP 状态和媒体类型也包含在密文中。宿主拒绝重复请求号、超出 120 秒时间窗口的报文以及无效或截断的密文。
 
 ## 插件式不停机发布
 
@@ -405,7 +405,7 @@ qd --method POST --path "/api/git-mirrors" \
 # 单次导出（首次自动生成 sync-000001-full.zip，后续自动生成 inc.zip）
 python3 git-sync/git_bundle_exporter.py --config git-sync/exporter-config.example.json export
 
-# 持续守护轮询导出（可配置 uploadUrl 与 apiClientJar 直接推送加密 HTTPS 接口，或输出到摆渡目录）
+# 持续守护轮询导出（可配置 uploadUrl 与 apiClientJar 直接推送加密接口，或输出到摆渡目录）
 python3 git-sync/git_bundle_exporter.py --config git-sync/exporter-config.example.json watch --interval 60
 ```
 
@@ -428,7 +428,7 @@ python3 git-sync/git_bundle_exporter.py --config git-sync/exporter-config.exampl
 
 ## 六、Web 数据库连接与只读查询
 
-启动服务后访问控制台 HTTPS 入口下的 `/databases.html`，或点击顶部导航中的“数据库查询”。
+启动服务后访问控制台入口下的 `/databases.html`，或点击顶部导航中的“数据库查询”。
 
 1. 点击“新增”，填写连接 ID、名称、类型（MySQL / PostgreSQL / Oracle）、主机、端口、数据库名（Oracle 填服务名或 SID）及账号密码。数据库必须能从 Quick-Deploy 服务端访问。
 2. 点击“测试连接”确认配置；测试不会保存配置。点击“保存”后，连接会在服务重启后保留。

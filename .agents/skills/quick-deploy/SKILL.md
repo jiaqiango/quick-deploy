@@ -31,7 +31,7 @@ flowchart TD
 
 - **默认服务根地址 (`BaseUrl`)**：`https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy`
 - **接口路径前缀**：`${BaseUrl}/api/projects`（即 `https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy/api/projects`）
-- 客户端通过 HTTPS 提交加密报文。配置 `QUICK_DEPLOY_API_CLIENT` 指向发行包的 `quick-deploy-api-client.jar`，通过 `QUICK_DEPLOY_API_TOKEN` 提供访问令牌。
+- 客户端通过 HTTP 或 HTTPS 提交加密报文（不校验证书）。配置 `QUICK_DEPLOY_API_CLIENT` 指向发行包的 `quick-deploy-api-client.jar`，通过 `QUICK_DEPLOY_API_TOKEN` 提供访问令牌。
 
 使用 Bash 示例前配置客户端路径和目标地址：
 

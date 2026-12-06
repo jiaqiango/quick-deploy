@@ -46,15 +46,20 @@ public class ApiTokenFilter extends OncePerRequestFilter {
     public record Rejection(int status, String message) {}
 
     public Rejection authorize(String path, String method, String apiToken, String adminToken) {
-        String configuredToken = properties.getApiToken();
+        String configuredToken = trimToken(properties.getApiToken());
         if (path.startsWith("/api/") && StringUtils.hasText(configuredToken) && !matches(configuredToken, apiToken)) {
             return new Rejection(401, "Unauthorized: invalid or missing X-Deploy-Token");
         }
+        String configuredAdminToken = trimToken(properties.getPluginAdminToken());
         if ((path.equals(PLUGIN_ADMIN_PATH) || path.startsWith(PLUGIN_ADMIN_PATH + "/"))
-                && "POST".equals(method) && !matches(properties.getPluginAdminToken(), adminToken)) {
+                && "POST".equals(method) && !matches(configuredAdminToken, adminToken)) {
             return new Rejection(403, "Plugin changes require a configured X-Plugin-Admin-Token");
         }
         return null;
+    }
+
+    private static String trimToken(String token) {
+        return token == null ? "" : token.trim();
     }
 
     private static boolean matches(String configured, String provided) {

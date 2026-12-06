@@ -2,11 +2,16 @@ package com.example.quickdeploy.wire;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509ExtendedTrustManager;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -15,16 +20,19 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
+import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Locale;
 
-/** HTTPS client for the console's encrypted API. Files are transferred as authenticated records. */
+/** HTTP/HTTPS client for the console's encrypted API without SSL certificate verification. */
 public final class EncryptedApiClient {
     private final HttpClient http;
     private final ObjectMapper json = new ObjectMapper();
 
     public EncryptedApiClient() {
-        this(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build());
+        this(defaultHttpClient());
     }
 
     public EncryptedApiClient(HttpClient http) {
@@ -36,7 +44,7 @@ public final class EncryptedApiClient {
 
     public ApiEnvelope.Response exchange(Call call, OutputStream output)
             throws IOException, InterruptedException, GeneralSecurityException {
-        String base = httpsBase(call.baseUrl());
+        String base = normalizeBase(call.baseUrl());
         if (call.uploadFile() != null && call.jsonBody() != null) {
             throw new IllegalArgumentException("Use either a JSON body or a file upload");
         }
@@ -79,7 +87,7 @@ public final class EncryptedApiClient {
                     .firstValue("X-Quick-Deploy-Key-Refresh").orElse(null))) {
                 throw new ApiEnvelope.KeyChanged();
             }
-            if (response.statusCode() != 200 || !response.headers().firstValue("Content-Type").orElse("").equalsIgnoreCase(ApiEnvelope.MEDIA_TYPE)) {
+            if (response.statusCode() != 200 || !isEncryptedMediaType(response.headers().firstValue("Content-Type").orElse(null))) {
                 throw new IOException("Console encrypted exchange returned HTTP " + response.statusCode());
             }
             try (InputStream decrypted = EncryptedRecords.decrypt(payload, request.responseIkm(), ApiEnvelope.MAX_BODY_BYTES + 32_772)) {
@@ -112,12 +120,47 @@ public final class EncryptedApiClient {
         return new ByteArrayInputStream(call.jsonBody() == null ? new byte[0] : call.jsonBody().getBytes(StandardCharsets.UTF_8));
     }
 
-    private static String httpsBase(String base) {
+    static String normalizeBase(String base) {
         URI uri = URI.create(base);
-        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
+        String scheme = uri.getScheme();
+        if ((!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))
+                || uri.getHost() == null || uri.getUserInfo() != null
                 || uri.getRawQuery() != null || uri.getRawFragment() != null) {
-            throw new IllegalArgumentException("Supply the console's HTTPS base URL");
+            throw new IllegalArgumentException("Supply the console's HTTP or HTTPS base URL");
         }
         return base.replaceFirst("/+$", "");
+    }
+
+    static boolean isEncryptedMediaType(String contentType) {
+        if (contentType == null) return false;
+        int semicolon = contentType.indexOf(';');
+        String essence = (semicolon >= 0 ? contentType.substring(0, semicolon) : contentType).trim().toLowerCase(Locale.ROOT);
+        return ApiEnvelope.MEDIA_TYPE.equals(essence);
+    }
+
+    private static HttpClient defaultHttpClient() {
+        return HttpClient.newBuilder()
+                .sslContext(defaultSslContext())
+                .connectTimeout(Duration.ofSeconds(10))
+                .build();
+    }
+
+    static SSLContext defaultSslContext() {
+        TrustManager trustAll = new X509ExtendedTrustManager() {
+            @Override public void checkClientTrusted(X509Certificate[] chain, String authType) {}
+            @Override public void checkServerTrusted(X509Certificate[] chain, String authType) {}
+            @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+            @Override public void checkClientTrusted(X509Certificate[] chain, String authType, Socket socket) {}
+            @Override public void checkServerTrusted(X509Certificate[] chain, String authType, Socket socket) {}
+            @Override public void checkClientTrusted(X509Certificate[] chain, String authType, SSLEngine engine) {}
+            @Override public void checkServerTrusted(X509Certificate[] chain, String authType, SSLEngine engine) {}
+        };
+        try {
+            SSLContext context = SSLContext.getInstance("TLS");
+            context.init(null, new TrustManager[]{ trustAll }, new SecureRandom());
+            return context;
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("Unable to initialize SSL context", e);
+        }
     }
 }

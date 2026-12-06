@@ -31,6 +31,7 @@ import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.Locale;
 import java.util.Set;
 
 @Component
@@ -61,12 +62,14 @@ final class SecureApiFilter extends OncePerRequestFilter {
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
             json.writeValue(response.getOutputStream(), publicKey);
         } else if (ApiEnvelope.EXCHANGE_PATH.equals(path) && "POST".equals(request.getMethod())) {
-            if (!ApiEnvelope.MEDIA_TYPE.equalsIgnoreCase(request.getContentType()) || request.getQueryString() != null) {
+            if (!isEncryptedMediaType(request.getContentType()) || request.getQueryString() != null) {
+                log.warn("Rejected encrypted exchange with unsupported Content-Type or query string");
                 reject(response, 415);
             } else {
                 exchange(request, response, chain);
             }
         } else if (path.equals("/api") || path.startsWith("/api/")) {
+            log.debug("Rejected unencrypted API request for {}", path);
             reject(response, 415);
         } else {
             chain.doFilter(request, response);
@@ -82,10 +85,12 @@ final class SecureApiFilter extends OncePerRequestFilter {
             if (envelope == null) throw new IOException("Missing envelope");
             replyKey = envelope.responseIkm();
         } catch (ApiEnvelope.KeyChanged e) {
+            log.debug("Encrypted request used an outdated keyId");
             response.setHeader("X-Quick-Deploy-Key-Refresh", "required");
             reject(response, 409);
             return;
         } catch (IOException | GeneralSecurityException | IllegalArgumentException e) {
+            log.warn("Rejected malformed encrypted request envelope ({})", e.getClass().getSimpleName());
             reject(response, 400);
             return;
         }
@@ -98,17 +103,22 @@ final class SecureApiFilter extends OncePerRequestFilter {
             requestKey = envelope.requestIkm();
             if (MessageDigest.isEqual(requestKey, replyKey)) throw new IllegalArgumentException("Keys must be distinct");
         } catch (IOException | IllegalArgumentException e) {
+            log.warn("Rejected encrypted request metadata ({})", e.getClass().getSimpleName());
             error(response, replyKey, 400, "Invalid encrypted request metadata");
             return;
         }
 
         var denial = tokens.authorize(target.getPath(), envelope.method(), envelope.apiToken(), envelope.adminToken());
         if (denial != null) {
+            log.warn("Rejected encrypted request path={} method={} status={} tokenProvided={}",
+                    target.getPath(), envelope.method(), denial.status(),
+                    envelope.apiToken() != null && !envelope.apiToken().isEmpty());
             error(response, replyKey, denial.status(), denial.message());
             return;
         }
         int replayStatus = replay.accept(envelope.id(), envelope.issuedAt(), Instant.now().getEpochSecond());
         if (replayStatus != 200) {
+            log.warn("Rejected encrypted request path={} replayStatus={}", target.getPath(), replayStatus);
             String message = switch (replayStatus) {
                 case 409 -> "Encrypted request was already accepted";
                 case 429 -> "Encrypted request capacity exceeded";
@@ -125,9 +135,11 @@ final class SecureApiFilter extends OncePerRequestFilter {
                 decrypted.transferTo(verified);
                 if (envelope.contentType() == null && Files.size(body) != 0) throw new IOException("Unexpected body");
             } catch (EncryptedRecords.SizeLimit e) {
+                log.warn("Rejected encrypted request exceeding size limit for {}", target.getPath());
                 error(response, replyKey, 413, "Encrypted request exceeds the body limit");
                 return;
             } catch (IOException e) {
+                log.warn("Rejected invalid encrypted request body for {} ({})", target.getPath(), e.getClass().getSimpleName());
                 error(response, replyKey, 400, "Invalid encrypted request body");
                 return;
             }
@@ -209,6 +221,13 @@ final class SecureApiFilter extends OncePerRequestFilter {
         try (InputStream contents = new SequenceInputStream(new ByteArrayInputStream(header.toByteArray()), body)) {
             EncryptedRecords.encrypt(contents, response.getOutputStream(), key, ApiEnvelope.MAX_BODY_BYTES + 32_772);
         }
+    }
+
+    private static boolean isEncryptedMediaType(String contentType) {
+        if (contentType == null) return false;
+        int semicolon = contentType.indexOf(';');
+        String essence = (semicolon >= 0 ? contentType.substring(0, semicolon) : contentType).trim().toLowerCase(Locale.ROOT);
+        return ApiEnvelope.MEDIA_TYPE.equals(essence);
     }
 
     private static void reject(HttpServletResponse response, int status) {

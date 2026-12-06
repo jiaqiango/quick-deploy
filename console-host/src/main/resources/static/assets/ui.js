@@ -262,6 +262,7 @@
     const customBase = QD.api.getCustomBaseUrl();
     const autoBase = QD.api.resolveDefaultBaseUrl();
     const currentToken = QD.api.getToken();
+    let currentTest = 0;
 
     openModal({
       title: fromUnauthorized ? '身份认证：需要 X-Deploy-Token' : '服务连接与认证配置',
@@ -289,22 +290,19 @@
           label: '测试连接',
           className: 'btn',
           onClick: async () => {
+            const test = ++currentTest;
             const tmpBase = document.getElementById('qd-conn-base-input').value;
             const tmpToken = document.getElementById('qd-conn-token-input').value;
-            const prevBase = QD.api.getCustomBaseUrl();
-            const prevToken = QD.api.getToken();
             const resultEl = document.getElementById('qd-conn-test-result');
             resultEl.textContent = '正在探测控制台 ...';
             try {
-              QD.api.setCustomBaseUrl(tmpBase);
-              QD.api.setToken(tmpToken);
               const t0 = performance.now();
-              await QD.api.listPlugins();
+              await QD.api.testConnection(tmpBase, tmpToken);
+              if (test !== currentTest) return;
               const ms = Math.round(performance.now() - t0);
               resultEl.innerHTML = '<span class="text-success">连接成功（耗时 ' + ms + ' ms）</span>';
             } catch (err) {
-              QD.api.setCustomBaseUrl(prevBase);
-              QD.api.setToken(prevToken);
+              if (test !== currentTest) return;
               resultEl.innerHTML = '<span class="text-danger">连接失败: ' + escapeHtml(err.message) + '</span>';
             }
           }

@@ -51,7 +51,7 @@ class ExporterConfig:
     sync_tags: bool = True
     branch_include_prefixes: List[str] = field(default_factory=list)
     branch_exclude_prefixes: List[str] = field(default_factory=list)
-    upload_url: str = ""  # Optional HTTPS URL ending in /api/git-mirrors/{mirrorId}/import.
+    upload_url: str = ""  # Optional HTTP/HTTPS URL ending in /api/git-mirrors/{mirrorId}/import.
     api_token: str = ""
     upload_timeout_seconds: int = 300
     api_client_jar: str = ""
@@ -290,8 +290,8 @@ class GitBundleExporter:
     def _upload_zip(self, zip_path: Path) -> None:
         url = urlsplit(self.config.upload_url.replace("{mirrorId}", quote(self.config.mirror_id, safe="")))
         api_start = url.path.rfind("/api/git-mirrors/")
-        if url.scheme != "https" or not url.hostname or url.username or url.password or url.fragment or api_start < 0:
-            raise RuntimeError("uploadUrl must be an HTTPS Quick-Deploy Git import URL")
+        if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password or url.fragment or api_start < 0:
+            raise RuntimeError("uploadUrl must be an HTTP or HTTPS Quick-Deploy Git import URL")
         if not self.config.api_client_jar or not Path(self.config.api_client_jar).expanduser().is_file():
             raise RuntimeError("Set apiClientJar or QUICK_DEPLOY_API_CLIENT to quick-deploy-api-client.jar")
         command = {

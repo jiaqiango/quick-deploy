@@ -12,7 +12,7 @@
 
   function resolveDefaultBaseUrl() {
     if (global.location.protocol === 'file:') {
-      return 'https://localhost:9090';
+      return 'http://127.0.0.1:9090';
     }
     const baseEl = global.document && global.document.querySelector ? global.document.querySelector('base[href]') : null;
     if (baseEl && baseEl.href) {
@@ -31,9 +31,8 @@
     return normalizeBaseUrl(localStorage.getItem(STORAGE_KEYS.BASE_URL) || '');
   }
 
-  function getBaseUrl() {
-    const custom = getCustomBaseUrl();
-    return custom || resolveDefaultBaseUrl();
+  function getBaseUrl(custom = getCustomBaseUrl()) {
+    return normalizeBaseUrl(custom) || resolveDefaultBaseUrl();
   }
 
   function setCustomBaseUrl(url) {
@@ -112,14 +111,15 @@
 
   async function request(method, path, options) {
     const opts = options || {};
+    const connection = opts.connection;
     let response;
     try {
       const transport = await import(transportUrl);
       response = await transport.exchange({
-        baseUrl: getBaseUrl(),
+        baseUrl: connection?.baseUrl ?? getBaseUrl(),
         method,
         target: buildTarget(path, opts.query),
-        apiToken: getToken(),
+        apiToken: connection?.apiToken ?? getToken(),
         adminToken: opts.headers?.['X-Plugin-Admin-Token'],
         jsonBody: opts.body === undefined ? null : JSON.stringify(opts.body),
         file: opts.file,
@@ -138,7 +138,12 @@
         // Some handlers return a textual response.
       }
     }
-    if (response.status === 401 || (json && json.code === 401)) notifyUnauthorized();
+    if (response.status === 401 || json?.code === 401) {
+      if (connection) {
+        throw new ApiError(401, 401, '访问令牌校验失败，请核对服务地址和该宿主的 quick-deploy.api-token。', json);
+      }
+      notifyUnauthorized();
+    }
     if (response.status < 200 || response.status >= 300 || (json && typeof json.code === 'number' && json.code !== 200)) {
       const code = json && typeof json.code === 'number' ? json.code : response.status;
       throw new ApiError(response.status, code, json?.message || 'HTTP ' + response.status, json);
@@ -152,6 +157,10 @@
 
   function uploadMultipart(path, file, query, onProgress, headers) {
     return request('POST', path, { file, query, onProgress, headers });
+  }
+
+  function listPlugins(options) {
+    return requestJson('GET', '/api/console/plugins', options);
   }
 
   const api = {
@@ -168,7 +177,10 @@
 
     requestJson,
     uploadMultipart,
-    listPlugins: () => requestJson('GET', '/api/console/plugins'),
+    listPlugins,
+    testConnection: (baseUrl, apiToken) => listPlugins({
+      connection: { baseUrl: getBaseUrl(baseUrl), apiToken: apiToken.trim() }
+    }),
     uploadPlugin: (id, file, adminToken, onProgress) =>
       uploadMultipart('/api/console/plugins/' + encodeURIComponent(id) + '/versions', file, null, onProgress, {
         'X-Plugin-Admin-Token': adminToken

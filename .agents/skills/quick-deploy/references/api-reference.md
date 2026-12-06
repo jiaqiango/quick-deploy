@@ -3,7 +3,7 @@
 ## 1. 通用约定
 
 - **默认服务根地址 (`BaseUrl`)**：`https://eclaim-test.tpi.cntaiping.com/api/repair-app/deploy`
-- 通过 HTTPS 和发行包中的 `quick-deploy-api-client.jar` 调用。下面的路径、方法和参数是加密报文中的业务字段。
+- 通过 HTTP 或 HTTPS（跳过 SSL 证书校验）以及发行包中的 `quick-deploy-api-client.jar` 调用，始终启用报文加密。下面的路径、方法和参数是加密报文中的业务字段。
 - 服务端配置 `quick-deploy.api-token` 时，通过环境变量 `QUICK_DEPLOY_API_TOKEN` 提供令牌。客户端会将其放入密文。
 - **统一响应包结构 (`ApiResponse<T>`)**：
   ```json

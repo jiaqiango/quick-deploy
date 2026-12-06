@@ -11,6 +11,7 @@
     const linesSel = document.getElementById('set-log-lines');
     const pollInput = document.getElementById('set-poll-sec');
     const statusEl = document.getElementById('set-conn-status');
+    let currentTest = 0;
 
     document.getElementById('set-auto-preview').textContent = api.resolveDefaultBaseUrl();
     baseInput.value = api.getCustomBaseUrl();
@@ -31,42 +32,33 @@
       e.target.textContent = show ? '隐藏' : '显示';
     });
 
-    async function testCurrentConnection(applyTemporarily) {
-      const prevBase = api.getCustomBaseUrl();
-      const prevToken = api.getToken();
-      if (applyTemporarily) {
-        api.setCustomBaseUrl(baseInput.value);
-        api.setToken(tokenInput.value);
-      }
-
-      statusEl.innerHTML = '<div class="banner banner-info" style="margin-bottom:0;">正在测试连接到 <code class="mono">' + ui.escapeHtml(api.getBaseUrl()) + '</code> ...</div>';
+    async function testCurrentConnection() {
+      const test = ++currentTest;
+      const base = api.getBaseUrl(baseInput.value);
+      statusEl.innerHTML = '<div class="banner banner-info" style="margin-bottom:0;">正在测试连接到 <code class="mono">' + ui.escapeHtml(base) + '</code> ...</div>';
       try {
         const t0 = performance.now();
-        await api.listPlugins();
+        await api.testConnection(base, tokenInput.value);
+        if (test !== currentTest) return;
         const ms = Math.round(performance.now() - t0);
-        ui.updateConnectionPill('ok', api.getBaseUrl().replace(/^https?:\/\//, ''));
+        ui.updateConnectionPill('ok', base.replace(/^https?:\/\//, ''));
         statusEl.innerHTML =
           '<div class="banner banner-success" style="margin-bottom:0;">连接正常！响应耗时 ' + ms + ' ms。</div>';
-        return true;
       } catch (err) {
-        if (applyTemporarily) {
-          api.setCustomBaseUrl(prevBase);
-          api.setToken(prevToken);
-        }
+        if (test !== currentTest) return;
         ui.updateConnectionPill(err.status === 401 ? 'warn' : 'err', '连接异常');
         statusEl.innerHTML =
           '<div class="banner banner-danger" style="margin-bottom:0;">连接失败: ' + ui.escapeHtml(err.message) + '</div>';
-        return false;
       }
     }
 
-    document.getElementById('btn-set-test').addEventListener('click', () => testCurrentConnection(true));
+    document.getElementById('btn-set-test').addEventListener('click', testCurrentConnection);
 
     document.getElementById('btn-set-save').addEventListener('click', async () => {
       api.setCustomBaseUrl(baseInput.value);
       api.setToken(tokenInput.value);
       ui.toast('success', '连接配置已保存', '生效地址: ' + api.getBaseUrl());
-      await testCurrentConnection(false);
+      await testCurrentConnection();
     });
 
     document.getElementById('btn-pref-save').addEventListener('click', () => {
@@ -78,6 +70,6 @@
       ui.toast('success', '偏好设置已保存');
     });
 
-    testCurrentConnection(false);
+    testCurrentConnection();
   });
 })(window);

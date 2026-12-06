@@ -20,8 +20,19 @@ function base64Url(bytes) {
   return btoa(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+let fallbackPromise = null;
+
+function loadFallback() {
+  if (!fallbackPromise) {
+    fallbackPromise = import('./secure-crypto-fallback.js');
+  }
+  return fallbackPromise;
+}
+
 function fromBase64Url(text) {
-  return Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), ch => ch.charCodeAt(0));
+  let base64 = text.replace(/-/g, '+').replace(/_/g, '/');
+  while (base64.length % 4 !== 0) base64 += '=';
+  return Uint8Array.from(atob(base64), ch => ch.charCodeAt(0));
 }
 
 function transportError(status) {
@@ -32,8 +43,8 @@ function transportError(status) {
 
 function baseUrl(value) {
   const url = new URL(value);
-  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || !globalThis.crypto?.subtle) {
-    throw new Error('请通过可信的 HTTPS 地址访问 Quick-Deploy 控制台');
+  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || url.search || url.hash) {
+    throw new Error('请输入有效的 HTTP 或 HTTPS 控制台地址');
   }
   return url.href.replace(/\/+$/, '');
 }
@@ -45,9 +56,14 @@ function publicKey(base) {
     const reply = await fetch(base + KEY_PATH, { cache: 'no-store', redirect: 'error' });
     if (!reply.ok) throw transportError(reply.status);
     const material = await reply.json();
-    const rsa = await crypto.subtle.importKey('spki', fromBase64Url(material.publicKey),
-      { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
-    return { kid: material.keyId, rsa };
+    const spki = fromBase64Url(material.publicKey);
+    if (globalThis.crypto?.subtle) {
+      const rsa = await crypto.subtle.importKey('spki', spki,
+        { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+      return { kid: material.keyId, subtle: true, rsa };
+    }
+    const fb = await loadFallback();
+    return { kid: material.keyId, subtle: false, rsa: fb.importRsaSpki(spki) };
   })();
   keys.set(base, { expires: Date.now() + 300000, key });
   key.catch(() => {
@@ -62,12 +78,22 @@ async function requestMetadata(key, envelope) {
   })));
   const cek = random(32);
   const iv = random(12);
-  const aes = await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['encrypt']);
-  const wrapped = await crypto.subtle.encrypt('RSA-OAEP', key.rsa, cek);
-  const sealed = new Uint8Array(await crypto.subtle.encrypt({
-    name: 'AES-GCM', iv, additionalData: encode.encode(header)
-  }, aes, encode.encode(JSON.stringify(envelope))));
-  const compact = encode.encode([header, base64Url(new Uint8Array(wrapped)), base64Url(iv),
+  const aad = encode.encode(header);
+  const plaintext = encode.encode(JSON.stringify(envelope));
+  let wrapped;
+  let sealed;
+  if (key.subtle) {
+    const aes = await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['encrypt']);
+    wrapped = new Uint8Array(await crypto.subtle.encrypt('RSA-OAEP', key.rsa, cek));
+    sealed = new Uint8Array(await crypto.subtle.encrypt({
+      name: 'AES-GCM', iv, additionalData: aad
+    }, aes, plaintext));
+  } else {
+    const fb = await loadFallback();
+    wrapped = fb.rsaOaepSha256Encrypt(key.rsa, cek, random);
+    sealed = fb.aesGcmEncrypt(cek, iv, plaintext, aad);
+  }
+  const compact = encode.encode([header, base64Url(wrapped), base64Url(iv),
     base64Url(sealed.subarray(0, sealed.length - 16)), base64Url(sealed.subarray(sealed.length - 16))].join('.'));
   const length = new Uint8Array(4);
   new DataView(length.buffer).setUint32(0, compact.length);
@@ -75,14 +101,20 @@ async function requestMetadata(key, envelope) {
 }
 
 async function recordKeys(inputKey, salt, usage) {
-  const key = await crypto.subtle.importKey('raw', inputKey, 'HKDF', false, ['deriveKey', 'deriveBits']);
-  function parameters(label) {
-    return { name: 'HKDF', hash: 'SHA-256', salt, info: encode.encode(label + '\u0000') };
+  if (globalThis.crypto?.subtle) {
+    const key = await crypto.subtle.importKey('raw', inputKey, 'HKDF', false, ['deriveKey', 'deriveBits']);
+    function parameters(label) {
+      return { name: 'HKDF', hash: 'SHA-256', salt, info: encode.encode(label + '\u0000') };
+    }
+    const aes = await crypto.subtle.deriveKey(parameters('Content-Encoding: aes128gcm'), key,
+      { name: 'AES-GCM', length: 128 }, false, [usage]);
+    const iv = new Uint8Array(await crypto.subtle.deriveBits(parameters('Content-Encoding: nonce'), key, 96));
+    return { subtle: true, aes, iv };
   }
-  const aes = await crypto.subtle.deriveKey(parameters('Content-Encoding: aes128gcm'), key,
-    { name: 'AES-GCM', length: 128 }, false, [usage]);
-  const iv = new Uint8Array(await crypto.subtle.deriveBits(parameters('Content-Encoding: nonce'), key, 96));
-  return { aes, iv };
+  const fb = await loadFallback();
+  const keyBytes = fb.hkdfSha256Derive(inputKey, salt, encode.encode('Content-Encoding: aes128gcm\u0000'), 16);
+  const iv = fb.hkdfSha256Derive(inputKey, salt, encode.encode('Content-Encoding: nonce\u0000'), 12);
+  return { subtle: false, keyBytes, iv };
 }
 
 function nonce(iv, index) {
@@ -96,7 +128,8 @@ async function encryptBody(body, key, onProgress) {
   const header = new Uint8Array(21);
   header.set(random(16));
   new DataView(header.buffer).setUint32(16, RECORD_SIZE);
-  const { aes, iv } = await recordKeys(key, header.subarray(0, 16), 'encrypt');
+  const keys = await recordKeys(key, header.subarray(0, 16), 'encrypt');
+  const fb = keys.subtle ? null : await loadFallback();
   const records = [header];
   let offset = 0;
   let index = 0;
@@ -105,7 +138,11 @@ async function encryptBody(body, key, onProgress) {
     const data = new Uint8Array(end - offset + 1);
     data.set(new Uint8Array(await body.slice(offset, end).arrayBuffer()));
     data[data.length - 1] = end === body.size ? 2 : 1;
-    records.push(new Blob([await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce(iv, index++) }, aes, data)]));
+    const recordIv = nonce(keys.iv, index++);
+    const cipherBytes = keys.subtle
+      ? new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: recordIv }, keys.aes, data))
+      : fb.aesGcmEncrypt(keys.keyBytes, recordIv, data);
+    records.push(new Blob([cipherBytes]));
     offset = end;
     if (onProgress && body.size) {
       onProgress({ percent: Math.round(offset / body.size * 100), loaded: offset, total: body.size, phase: 'encrypting' });
@@ -119,12 +156,16 @@ async function decryptResponse(body, key) {
   const header = new Uint8Array(await body.slice(0, 21).arrayBuffer());
   const size = new DataView(header.buffer).getUint32(16);
   if (header[20] !== 0 || size < 18 || size > RECORD_SIZE) throw new Error('无效的加密响应头');
-  const { aes, iv } = await recordKeys(key, header.subarray(0, 16), 'decrypt');
+  const keys = await recordKeys(key, header.subarray(0, 16), 'decrypt');
+  const fb = keys.subtle ? null : await loadFallback();
   const plaintext = [];
   for (let offset = 21, index = 0; offset < body.size; offset += size, index++) {
     const end = Math.min(offset + size, body.size);
-    const encoded = await body.slice(offset, end).arrayBuffer();
-    const data = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce(iv, index) }, aes, encoded));
+    const encoded = new Uint8Array(await body.slice(offset, end).arrayBuffer());
+    const recordIv = nonce(keys.iv, index);
+    const data = keys.subtle
+      ? new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: recordIv }, keys.aes, encoded))
+      : fb.aesGcmDecrypt(keys.keyBytes, recordIv, encoded);
     let delimiter = data.length - 1;
     while (delimiter >= 0 && data[delimiter] === 0) delimiter--;
     if (delimiter < 0 || data[delimiter] !== (end === body.size ? 2 : 1)) throw new Error('加密响应不完整');
@@ -167,7 +208,7 @@ async function send(url, body, onProgress) {
       }
       resolve({ status: xhr.status, header: name => xhr.getResponseHeader(name), body: xhr.response });
     });
-    xhr.addEventListener('error', () => reject(new Error('加密上传失败，请检查 HTTPS 连接')));
+    xhr.addEventListener('error', () => reject(new Error('加密上传失败，请检查网络连接')));
     xhr.send(body);
   });
 }
@@ -193,7 +234,8 @@ export async function exchange(options) {
       keys.delete(base);
       continue;
     }
-    if (reply.status !== 200 || reply.header('Content-Type')?.toLowerCase() !== MEDIA_TYPE) {
+    const contentType = (reply.header('Content-Type') || '').split(';', 1)[0].trim().toLowerCase();
+    if (reply.status !== 200 || contentType !== MEDIA_TYPE) {
       throw transportError(reply.status);
     }
     return decryptResponse(reply.body, responseKey);
