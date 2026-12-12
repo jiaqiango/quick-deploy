@@ -436,6 +436,7 @@ python3 git-sync/git_bundle_exporter.py --config git-sync/exporter-config.exampl
 2. 点击“测试连接”确认配置；测试不会保存配置。点击“保存”后，连接会在服务重启后保留。
 3. 左侧列出可访问的用户表和视图，支持按表名或 Schema 筛选。点击表名即可预览数据。
 4. 在 SQL 编辑框中输入一条语句，点击“执行 SQL”或按 `Ctrl / ⌘ + Enter`。查询结果显示列名、数据、返回行数和耗时，空值显示为 `NULL`。修改结果显示影响行数和耗时，返回数据的修改语句会显示结果表。
+5. 点击结果区的“复制 JSON”即可复制当前执行结果。`columns` 与 `rows` 按列位置对应，保留同名列和 `null`。修改结果的影响行数见 `affectedRows`，返回数据的截断状态见 `truncated`。
 
 服务按所选数据库方言解析单条 SQL。查询支持多表 JOIN、关联子查询、多层 CTE、UNION、CASE、聚合与窗口函数，使用只读事务，执行结束后回滚。数据修改支持 `INSERT`、`UPDATE`、`DELETE`，以及相应方言支持的 `MERGE` 和 MySQL `REPLACE`。写入使用连接账号的权限，事务性修改成功后提交，执行出错时回滚。
 

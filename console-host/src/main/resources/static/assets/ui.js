@@ -522,16 +522,26 @@
   async function copyText(text) {
     try {
       await navigator.clipboard.writeText(text);
-      toast('success', '已复制到剪贴板');
     } catch (_) {
       const ta = document.createElement('textarea');
       ta.value = text;
+      ta.readOnly = true;
       document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
-      toast('success', '已复制到剪贴板');
+      let copied;
+      try {
+        ta.select();
+        copied = document.execCommand('copy');
+      } catch (_) {
+        copied = false;
+      } finally {
+        ta.remove();
+      }
+      if (!copied) {
+        toast('error', '复制失败', '请检查浏览器的剪贴板权限。');
+        return;
+      }
     }
+    toast('success', '已复制到剪贴板');
   }
 
   QD.ui = {

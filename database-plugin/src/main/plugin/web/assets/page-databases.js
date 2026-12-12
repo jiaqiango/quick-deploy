@@ -6,7 +6,7 @@
     ui.initShell('databases');
     const el = (id) => document.getElementById('db-' + id);
     const state = {
-      connections: [], selectedId: '', tables: [], editingId: null, version: 0,
+      connections: [], selectedId: '', tables: [], editingId: null, version: 0, result: null,
       executing: false, formBusy: false, loadingConnections: false, tableRequest: 0
     };
     const selected = () => state.connections.find((c) => c.connectionId === state.selectedId);
@@ -27,10 +27,12 @@
       ['edit', 'delete', 'tables-refresh', 'run'].forEach((id) => { el(id).disabled = !hasConnection || busy; });
       ['select', 'new', 'refresh', 'test', 'save', 'cancel'].forEach((id) => { el(id).disabled = busy; });
       el('run').textContent = state.executing ? '执行中…' : '执行 SQL';
+      el('copy-json').disabled = busy || state.result === null;
       el('tables').querySelectorAll('button').forEach((button) => { button.disabled = busy; });
     }
 
     function resetResult() {
+      state.result = null;
       el('result-summary').textContent = '';
       el('result').innerHTML = '<div class="empty-state"><h3>准备执行</h3><p>点击表名预览数据或输入 SQL。</p></div>';
     }
@@ -195,6 +197,7 @@
       const sql = el('sql').value.trim();
       if (!sql) { ui.toast('warning', '请输入 SQL 语句'); return; }
       state.executing = true;
+      state.result = null;
       const version = state.version;
       updateActions();
       el('result-summary').textContent = '执行中…';
@@ -211,6 +214,7 @@
           el('result-summary').textContent = '返回 ' + result.rowCount + ' 行 · ' + duration;
           renderResult(result);
         }
+        state.result = result;
       } catch (error) {
         if (version !== state.version) return;
         el('result-summary').textContent = '执行失败';
@@ -270,6 +274,11 @@
     el('tables-refresh').addEventListener('click', loadTables);
     el('table-filter').addEventListener('input', renderTables);
     el('run').addEventListener('click', runSql);
+    el('copy-json').addEventListener('click', () => {
+      if (state.result !== null && !isBusy()) {
+        return ui.copyText(JSON.stringify(state.result, null, 2));
+      }
+    });
     el('sql').addEventListener('keydown', (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
         event.preventDefault();

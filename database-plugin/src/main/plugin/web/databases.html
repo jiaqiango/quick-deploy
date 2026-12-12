@@ -77,7 +77,13 @@
           </div>
         </div>
         <section class="card">
-          <div class="card-header"><h2 class="card-title">执行结果</h2><span class="form-hint" id="db-result-summary" aria-live="polite"></span></div>
+          <div class="card-header">
+            <h2 class="card-title">执行结果</h2>
+            <div class="toolbar-group">
+              <span class="form-hint" id="db-result-summary" aria-live="polite"></span>
+              <button type="button" class="btn btn-sm" id="db-copy-json" disabled>复制 JSON</button>
+            </div>
+          </div>
           <div id="db-result" aria-live="polite"><div class="empty-state"><h3>准备执行</h3><p>选择一个连接后，点击表名预览数据或输入 SQL。</p></div></div>
         </section>
       </section>
