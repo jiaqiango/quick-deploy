@@ -11,8 +11,10 @@ import com.example.quickdeploy.model.NodeRuntimeStatus;
 import com.example.quickdeploy.model.RemoteServerConfig;
 import com.example.quickdeploy.model.RuntimeLogFile;
 import com.example.quickdeploy.model.RuntimeStatusInfo;
+import com.example.quickdeploy.model.ShellExecResult;
 import com.example.quickdeploy.model.dto.DeployRequest;
 import com.example.quickdeploy.model.dto.ProjectRequest;
+import com.example.quickdeploy.model.dto.ShellExecRequest;
 import com.example.quickdeploy.repository.WorkspaceRepository;
 import com.example.quickdeploy.util.CommandUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -228,6 +230,84 @@ class DeployServiceLocalNodeTest {
         startedPids.add(restarted.nodes().get(0).pid());
         assertEquals("b2", restarted.deployedBuildId());
         assertEquals(AppStatus.RUNNING, restarted.overallStatus());
+    }
+
+    @Test
+    void executesShellCommandsOnBuildHostAndTargetNodesWithValidationAndTimeout() throws Exception {
+        saveProject(null);
+        Path srcDir = Files.createDirectories(repository.getSourceDir("local-app"));
+        Files.writeString(srcDir.resolve("marker.txt"), "src-marker");
+        Files.createDirectories(deployDir);
+        Files.writeString(deployDir.resolve("node.txt"), "node-marker");
+
+        // 1. BUILD_HOST 默认工作目录为项目源码目录 src，支持多行脚本与非零退出码
+        ShellExecRequest buildHostReq = new ShellExecRequest();
+        buildHostReq.setTargetType("BUILD_HOST");
+        buildHostReq.setCommand("# comment line\npwd\ncat marker.txt\necho 'err-line' >&2\nexit 7");
+        ShellExecResult buildHostRes = deployService.executeShell("local-app", buildHostReq);
+        assertEquals("BUILD_HOST", buildHostRes.targetType());
+        assertNull(buildHostRes.serverId());
+        assertEquals(srcDir.toRealPath(), Path.of(buildHostRes.workingDir()).toRealPath());
+        assertEquals(7, buildHostRes.exitCode());
+        assertTrue(buildHostRes.stdout().contains("src-marker"), buildHostRes.stdout());
+        assertTrue(buildHostRes.stderr().contains("err-line"), buildHostRes.stderr());
+        assertFalse(buildHostRes.truncated());
+
+        // 2. NODE 默认工作目录为 remoteDeployDir，支持显式 workingDir 覆盖
+        ShellExecRequest nodeReq = new ShellExecRequest();
+        nodeReq.setTargetType("NODE");
+        nodeReq.setServerId("local-1");
+        nodeReq.setCommand("cat node.txt");
+        ShellExecResult nodeRes = deployService.executeShell("local-app", nodeReq);
+        assertEquals("NODE", nodeRes.targetType());
+        assertEquals("local-1", nodeRes.serverId());
+        assertEquals(0, nodeRes.exitCode());
+        assertTrue(nodeRes.stdout().contains("node-marker"));
+
+        ShellExecRequest customDirReq = new ShellExecRequest();
+        customDirReq.setTargetType("BUILD_HOST");
+        customDirReq.setWorkingDir(deployDir.toString());
+        customDirReq.setCommand("cat node.txt");
+        assertEquals(0, deployService.executeShell("local-app", customDirReq).exitCode());
+
+        // 3. 参数校验
+        ShellExecRequest blankCmd = new ShellExecRequest();
+        blankCmd.setCommand("   ");
+        assertEquals(400, assertThrows(BusinessException.class,
+                () -> deployService.executeShell("local-app", blankCmd)).getCode());
+
+        ShellExecRequest badTimeout = new ShellExecRequest();
+        badTimeout.setCommand("echo hi");
+        badTimeout.setTimeoutSeconds(2);
+        assertEquals(400, assertThrows(BusinessException.class,
+                () -> deployService.executeShell("local-app", badTimeout)).getCode());
+
+        ShellExecRequest badTarget = new ShellExecRequest();
+        badTarget.setCommand("echo hi");
+        badTarget.setTargetType("UNKNOWN");
+        assertEquals(400, assertThrows(BusinessException.class,
+                () -> deployService.executeShell("local-app", badTarget)).getCode());
+
+        ShellExecRequest badWorkdir = new ShellExecRequest();
+        badWorkdir.setCommand("echo hi");
+        badWorkdir.setWorkingDir("/tmp\nrm -rf /");
+        assertEquals(400, assertThrows(BusinessException.class,
+                () -> deployService.executeShell("local-app", badWorkdir)).getCode());
+
+        ShellExecRequest missingNode = new ShellExecRequest();
+        missingNode.setTargetType("NODE");
+        missingNode.setServerId("no-such-node");
+        missingNode.setCommand("echo hi");
+        assertEquals(404, assertThrows(BusinessException.class,
+                () -> deployService.executeShell("local-app", missingNode)).getCode());
+
+        // 4. 超时返回 504 且不残留后台进程
+        ShellExecRequest timeoutReq = new ShellExecRequest();
+        timeoutReq.setTargetType("BUILD_HOST");
+        timeoutReq.setTimeoutSeconds(5);
+        timeoutReq.setCommand("sleep 30");
+        assertEquals(504, assertThrows(BusinessException.class,
+                () -> deployService.executeShell("local-app", timeoutReq)).getCode());
     }
 
     private List<String> launchedArguments(Path nodeDir) throws Exception {

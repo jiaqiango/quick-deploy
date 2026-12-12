@@ -304,6 +304,10 @@ qd --method POST --path "/api/projects/order-service/restart?serverId=node-1"
 
 # 通过 SSH 远程停止应用
 qd --method POST --path "/api/projects/order-service/stop?serverId=node-1"
+
+# 在编译机本机（默认项目源码目录）或指定节点执行 Shell 命令（如手动编译）
+qd --method POST --path "/api/projects/order-service/shell" \
+  --json '{"targetType":"BUILD_HOST","command":"mvn clean package -DskipTests","timeoutSeconds":300}'
 ```
 
 ---
@@ -517,6 +521,7 @@ Oracle 连接测试和默认查询使用 `SELECT 1 FROM DUAL`。连接测试、�
 | `deploy` | `/projects.html`、`/project.html`、`/project-edit.html` | `/api/projects` |
 | `database` | `/databases.html` | `/api/databases` |
 | `git-mirror` | `/git-mirrors.html` | `/api/git-mirrors` |
+| `files` | `/files.html` | `/api/files` |
 
 ### 构建、启用和回滚
 
@@ -524,7 +529,7 @@ Oracle 连接测试和默认查询使用 `SELECT 1 FROM DUAL`。连接测试、�
 mvn -pl database-plugin -am -Dplugin.version=1.0.1 package
 ```
 
-上传 `database-plugin/target/database-plugin-bundle.zip`。其他插件对应 `deploy-plugin` 和 `git-mirror-plugin` 模块，包内的 `plugin.json` 声明版本。使用新版本号发布有变化的内容。活动指针和历史版本存储在 `quick-deploy.console-plugins-dir`（默认 `./console-plugins`）。初装时宿主从 `quick-deploy.console-plugin-seed-dir`（默认 `./bootstrap-plugins`）加载尚未启用的发行版。
+上传 `database-plugin/target/database-plugin-bundle.zip`。其他插件对应 `deploy-plugin`、`git-mirror-plugin` 和 `files-plugin` 模块，包内的 `plugin.json` 声明版本。使用新版本号发布有变化的内容。活动指针和历史版本存储在 `quick-deploy.console-plugins-dir`（默认 `./console-plugins`）。初装时宿主从 `quick-deploy.console-plugin-seed-dir`（默认 `./bootstrap-plugins`）加载尚未启用的发行版。
 
 在宿主配置中设置独立的 `quick-deploy.plugin-admin-token`，打开 `/plugins.html`，上传可信的内部版本包，再选择该版本启用。选择已安装的旧版本即可回滚。业务请求继续使用原有的 `X-Deploy-Token`。管理 API 的写操作还需要 `X-Plugin-Admin-Token`，管理员令牌留空时管理 API 仅供查看。
 
@@ -547,4 +552,33 @@ bash self-update/start-console.sh /绝对路径/原引导配置.json /绝对路�
 
 引导配置须沿用原项目 ID、部署目录、入口端口和插件目录，以复用同一个监听入口。配置仅供节点守护进程启动宿主。若发行文件放在另一个目录，请在引导配置的 `appArgs` 中指定 `quick-deploy.console-plugin-seed-dir` 和 `quick-deploy.console-plugins-dir` 的绝对路径，并保留原工作区参数。
 
-检查控制台首页、插件管理和各插件状态。首次迁移失败时，用原启动方式和保留的旧 JAR 恢复入口。完成迁移后，业务版本通过插件管理页发布或回滚。
+---
+
+## 八、文件上传与下载 (`files-plugin`)
+
+启动服务后访问控制台入口下的 `/files.html`，或点击顶部导航中的“文件传输”。
+
+- **受控根目录**：默认使用 `{quick-deploy.workspace-root}/.file-transfer/files`，可通过 `quick-deploy.file-transfer-root` 指定主机上的任意受控目录（不允许设为 `/` 或符号链接）。所有路径操作均校验相对路径并拒绝路径穿越与符号链接访问。
+- **Web 控制台能力**：支持逐级进入子目录、面包屑与返回上级、按名称筛选、拖拽或点击上传任意格式文件（显示加密、上传与保存进度，支持同名覆盖确认）、加密下载以及删除文件或空目录（非空目录会被拒绝以防止误删）。
+- **单文件上限**：沿用应用层加密通道的 `500 MiB` 上限（可通过 `quick-deploy.file-transfer-max-bytes` 下调）。
+
+| 方法 | 路径 | 参数 | 功能 |
+| --- | --- | --- | --- |
+| GET | `/api/files` | `path`（可选，默认根目录） | 浏览目录与文件列表 |
+| POST | `/api/files/upload` | `path`（可选）、`overwrite`（可选，默认 `false`）、文件字段 `file` | 上传文件到指定目录 |
+| GET | `/api/files/download` | `path`（必填） | 下载指定文件 |
+| DELETE | `/api/files` | `path`（必填） | 删除文件或空目录 |
+
+```bash
+# 查看根目录文件
+qd --method GET --path "/api/files"
+
+# 上传任意文件到子目录 releases（同名覆盖时添加 &overwrite=true）
+qd --method POST --path "/api/files/upload?path=releases" --upload "./app.tar.gz"
+
+# 下载文件到本地
+qd --method GET --path "/api/files/download?path=releases/app.tar.gz" --output "./app.tar.gz"
+
+# 删除文件或空目录
+qd --method DELETE --path "/api/files?path=releases/app.tar.gz"
+```

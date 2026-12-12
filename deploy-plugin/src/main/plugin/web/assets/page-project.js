@@ -15,6 +15,9 @@
       buildLogLines: [],
       asyncLogLines: [],
       runtimeLogLines: [],
+      shellRunning: false,
+      shellHistory: [],
+      lastShellOutput: '',
       deploymentPollBusy: false,
       activeDeploymentIds: new Set(),
       timers: {
@@ -324,11 +327,14 @@
 
       const serverSel = document.getElementById('dep-server-id');
       const rlServerSel = document.getElementById('rl-server');
+      const shTargetSel = document.getElementById('sh-target');
       const prevDepSrv = serverSel.value;
       const prevRlSrv = rlServerSel.value;
+      const prevShTarget = shTargetSel.value;
 
       serverSel.innerHTML = '<option value="">全部节点 (' + (p.remoteServers || []).length + ' 个)</option>';
       rlServerSel.innerHTML = '';
+      shTargetSel.innerHTML = '<option value="__BUILD_HOST__">编译机本机（项目源码目录）</option>';
 
       (p.remoteServers || []).forEach((s) => {
         const label = (s.serverId || 'default') + ' (' + nodeLocation(s) + ')';
@@ -343,8 +349,15 @@
         o2.textContent = label;
         if (s.serverId === prevRlSrv) o2.selected = true;
         rlServerSel.appendChild(o2);
+
+        const o3 = document.createElement('option');
+        o3.value = s.serverId;
+        o3.textContent = '节点: ' + label;
+        if (s.serverId === prevShTarget) o3.selected = true;
+        shTargetSel.appendChild(o3);
       });
       document.getElementById('btn-rl-download-files').disabled = !rlServerSel.value;
+      updateShellWorkdirPlaceholder();
     }
 
     // ==================== TAB 1: PIPELINE & STEP-BY-STEP ====================
@@ -1005,6 +1018,157 @@
     document.getElementById('btn-rl-download').addEventListener('click', () => {
       const srv = document.getElementById('rl-server').value || 'node';
       ui.downloadTextFile(state.projectId + '-' + srv + '-runtime.log', (state.runtimeLogLines || []).join('\n'));
+    });
+
+    // ==================== TAB 5: SHELL EXECUTION ====================
+    function updateShellWorkdirPlaceholder() {
+      const target = document.getElementById('sh-target').value;
+      const input = document.getElementById('sh-workdir');
+      if (!target || target === '__BUILD_HOST__') {
+        input.placeholder = '留空默认 workspaces/' + (state.projectId || '{projectId}') + '/src';
+      } else {
+        const srv = nodeConfig(target);
+        input.placeholder = srv && srv.remoteDeployDir
+          ? ('留空默认 ' + srv.remoteDeployDir)
+          : '留空默认节点部署目录';
+      }
+    }
+
+    function recordShellHistory(command) {
+      state.shellHistory = [command, ...state.shellHistory.filter((item) => item !== command)].slice(0, 20);
+      const sel = document.getElementById('sh-history');
+      sel.innerHTML = '<option value="">-- 最近执行的命令 --</option>';
+      state.shellHistory.forEach((cmd, idx) => {
+        const opt = document.createElement('option');
+        opt.value = String(idx);
+        const firstLine = cmd.split(/\r?\n/)[0];
+        opt.textContent = firstLine.length > 60 ? firstLine.slice(0, 60) + '…' : firstLine;
+        sel.appendChild(opt);
+      });
+    }
+
+    function renderShellResult(res) {
+      const metaEl = document.getElementById('sh-meta');
+      const bodyEl = document.getElementById('sh-body');
+      const ok = res.exitCode === 0;
+      const badge = '<span class="badge ' + (ok ? 'badge-success' : 'badge-danger') + '"><span class="badge-dot"></span>EXIT ' + res.exitCode + '</span>';
+      metaEl.innerHTML =
+        badge +
+        '<span class="tag-code">' + ui.escapeHtml(res.targetDescription || res.targetType) + '</span>' +
+        '<span class="tag-code">' + ui.escapeHtml(res.workingDir || '-') + '</span>' +
+        '<span class="muted" style="font-size:12px;">耗时 ' + ui.escapeHtml(ui.fmtDuration(res.durationMillis)) + '</span>' +
+        (res.truncated ? '<span class="badge badge-warning">输出已截断（仅显示末尾 512 KB）</span>' : '');
+
+      const sections = [];
+      const plainSections = [];
+      if (res.stdout) {
+        sections.push('<pre style="margin:0;white-space:inherit;font:inherit;">' + ui.escapeHtml(res.stdout) + '</pre>');
+        plainSections.push(res.stdout);
+      }
+      if (res.stderr) {
+        sections.push('<pre class="log-line is-error" style="margin:8px 0 0;white-space:inherit;font:inherit;"><span class="log-text">[stderr]\n' + ui.escapeHtml(res.stderr) + '</span></pre>');
+        plainSections.push('[stderr]\n' + res.stderr);
+      }
+      if (sections.length === 0) {
+        sections.push('<div class="muted">（命令执行完成，无标准输出）</div>');
+      }
+      bodyEl.innerHTML = sections.join('');
+      bodyEl.scrollTop = bodyEl.scrollHeight;
+      state.lastShellOutput = plainSections.join('\n');
+    }
+
+    async function runShellCommand() {
+      if (!state.projectId || state.shellRunning) return;
+      const cmdEl = document.getElementById('sh-command');
+      const command = cmdEl.value;
+      if (!command || !command.trim()) {
+        ui.toast('warning', '请输入要执行的 Shell 命令');
+        cmdEl.focus();
+        return;
+      }
+
+      const target = document.getElementById('sh-target').value;
+      const workingDir = document.getElementById('sh-workdir').value.trim();
+      const timeoutSeconds = parseInt(document.getElementById('sh-timeout').value, 10) || 120;
+      const runBtn = document.getElementById('btn-sh-run');
+
+      state.shellRunning = true;
+      runBtn.disabled = true;
+      runBtn.textContent = '执行中…';
+      document.getElementById('sh-meta').innerHTML = '<span class="spinner"></span><span class="muted" style="font-size:12px;">正在执行命令…</span>';
+
+      try {
+        const res = await api.executeShell(state.projectId, {
+          targetType: target === '__BUILD_HOST__' ? 'BUILD_HOST' : 'NODE',
+          serverId: target === '__BUILD_HOST__' ? null : target,
+          workingDir: workingDir || null,
+          command,
+          timeoutSeconds
+        });
+        recordShellHistory(command);
+        renderShellResult(res);
+        if (res.exitCode !== 0) {
+          ui.toast('warning', '命令退出码 ' + res.exitCode, '请在下方终端区域查看详细输出。');
+        }
+      } catch (err) {
+        document.getElementById('sh-meta').innerHTML = '<span class="badge badge-danger">执行异常</span>';
+        document.getElementById('sh-body').innerHTML =
+          '<div class="log-line is-error"><span class="log-text">执行失败: ' + ui.escapeHtml(err.message) + '</span></div>';
+        state.lastShellOutput = '执行失败: ' + err.message;
+        ui.toast('error', 'Shell 执行失败', err.message);
+      } finally {
+        state.shellRunning = false;
+        runBtn.disabled = false;
+        runBtn.textContent = '执行命令';
+      }
+    }
+
+    document.getElementById('sh-target').addEventListener('change', updateShellWorkdirPlaceholder);
+    document.querySelectorAll('[data-sh-tpl]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tpl = btn.dataset.shTpl;
+        const cmdEl = document.getElementById('sh-command');
+        const sub = state.project && state.project.subModulePath ? state.project.subModulePath.trim() : '';
+        const templates = {
+          ls: 'pwd && ls -la',
+          env: 'java -version && mvn -version',
+          ps: 'ps -ef | grep java | grep -v grep',
+          mvn: sub
+            ? ('mvn -pl ' + sub + ' -am clean package -DskipTests')
+            : 'mvn clean package -DskipTests'
+        };
+        cmdEl.value = templates[tpl] || '';
+        cmdEl.focus();
+      });
+    });
+    document.getElementById('sh-history').addEventListener('change', (e) => {
+      const idx = e.target.value;
+      if (idx !== '' && state.shellHistory[Number(idx)] !== undefined) {
+        const cmdEl = document.getElementById('sh-command');
+        cmdEl.value = state.shellHistory[Number(idx)];
+        cmdEl.focus();
+      }
+    });
+    document.getElementById('btn-sh-run').addEventListener('click', runShellCommand);
+    document.getElementById('sh-command').addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        runShellCommand();
+      }
+    });
+    document.getElementById('sh-wrap').addEventListener('change', (e) => {
+      document.getElementById('sh-body').classList.toggle('wrap', e.target.checked);
+    });
+    document.getElementById('btn-sh-clear').addEventListener('click', () => {
+      state.lastShellOutput = '';
+      document.getElementById('sh-meta').innerHTML = '<span class="muted" style="font-size:12px;">已清空</span>';
+      document.getElementById('sh-body').innerHTML = '<div class="muted">输出已清空。</div>';
+    });
+    document.getElementById('btn-sh-copy').addEventListener('click', () => {
+      ui.copyText(state.lastShellOutput || '');
+    });
+    document.getElementById('btn-sh-download').addEventListener('click', () => {
+      ui.downloadTextFile((state.projectId || 'project') + '-shell.log', state.lastShellOutput || '');
     });
 
     document.getElementById('btn-pw-refresh').addEventListener('click', async () => {

@@ -42,11 +42,13 @@ class PluginHotSwapTest {
     void stagesAndSwitchesBundlesWithoutInterruptingTomcatOrOldWork() throws Exception {
         byte[] deploy = fixtureJar(PluginDefinition.DEPLOY);
         byte[] database = fixtureJar(PluginDefinition.DATABASE);
+        byte[] files = fixtureJar(PluginDefinition.FILES);
         try (var context = start()) {
             assertEquals(200, get("/").statusCode());
             assertEquals(200, get("/plugins.html").statusCode());
             assertEquals(200, get("/internal/self-update/ready").statusCode());
             assertEquals(503, get("/api/projects").statusCode());
+            assertEquals(503, get("/api/files").statusCode());
             assertEquals(415, client.send(HttpRequest.newBuilder(base.resolve("/api/databases")).GET().build(),
                     HttpResponse.BodyHandlers.discarding()).statusCode());
             assertEquals(401, secure("GET", "/api/databases", null, null, null, false).statusCode());
@@ -56,6 +58,12 @@ class PluginHotSwapTest {
             install(PluginDefinition.DATABASE, "db1", database);
             activate("database", "db1");
             waitFor("database", "ACTIVE", "db1");
+            install(PluginDefinition.FILES, "f1", files);
+            activate("files", "f1");
+            waitFor("files", "ACTIVE", "f1");
+            assertEquals("f1", get("/api/files").body());
+            assertEquals("f1:3", multipart("/api/files/upload", new byte[]{1, 2, 3}, false).body());
+            assertTrue(get("/files.html").body().contains("plugin-assets/files/f1/assets/client.js"));
             install(PluginDefinition.DEPLOY, "v1", deploy);
             activate("deploy", "v1");
             waitFor("deploy", "ACTIVE", "v1");
@@ -108,8 +116,10 @@ class PluginHotSwapTest {
 
         try (var context = start()) {
             waitFor("database", "ACTIVE", "db1");
+            waitFor("files", "ACTIVE", "f1");
             waitFor("deploy", "ACTIVE", "v1");
             assertEquals("v1", get("/api/projects").body());
+            assertEquals("f1", get("/api/files").body());
         }
     }
 

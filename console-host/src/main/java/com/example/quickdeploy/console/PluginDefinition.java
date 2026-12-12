@@ -5,7 +5,8 @@ import java.util.List;
 enum PluginDefinition {
     DEPLOY("deploy", "远程部署", "/api/projects", List.of("projects.html", "project.html", "project-edit.html")),
     DATABASE("database", "数据库执行", "/api/databases", List.of("databases.html")),
-    GIT_MIRROR("git-mirror", "Git 摆渡", "/api/git-mirrors", List.of("git-mirrors.html"));
+    GIT_MIRROR("git-mirror", "Git 摆渡", "/api/git-mirrors", List.of("git-mirrors.html")),
+    FILES("files", "文件传输", "/api/files", List.of("files.html"));
 
     final String id;
     final String label;

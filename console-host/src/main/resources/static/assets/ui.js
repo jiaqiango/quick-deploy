@@ -99,6 +99,7 @@
         { key: 'projects', href: 'projects.html', label: '远程部署' },
         { key: 'git-mirrors', href: 'git-mirrors.html', label: 'Git 摆渡镜像' },
         { key: 'databases', href: 'databases.html', label: '数据库执行' },
+        { key: 'files', href: 'files.html', label: '文件传输' },
         { key: 'settings', href: 'settings.html', label: '连接设置' }
       ];
       header.className = 'topbar';

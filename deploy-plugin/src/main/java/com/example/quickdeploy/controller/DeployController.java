@@ -6,11 +6,13 @@ import com.example.quickdeploy.model.PipelineResult;
 import com.example.quickdeploy.model.ProjectConfig;
 import com.example.quickdeploy.model.RuntimeLogFile;
 import com.example.quickdeploy.model.RuntimeStatusInfo;
+import com.example.quickdeploy.model.ShellExecResult;
 import com.example.quickdeploy.model.SourceUploadResult;
 import com.example.quickdeploy.model.DeploymentRecord;
 import com.example.quickdeploy.model.dto.BuildRequest;
 import com.example.quickdeploy.model.dto.DeployRequest;
 import com.example.quickdeploy.model.dto.ProjectRequest;
+import com.example.quickdeploy.model.dto.ShellExecRequest;
 import com.example.quickdeploy.service.BuildService;
 import com.example.quickdeploy.service.DeployService;
 import com.example.quickdeploy.service.ProjectService;
@@ -178,6 +180,13 @@ public class DeployController {
             }
             throw e;
         }
+    }
+
+    @PostMapping("/{projectId}/shell")
+    public ApiResponse<ShellExecResult> executeShell(
+            @PathVariable String projectId,
+            @Valid @RequestBody ShellExecRequest request) {
+        return ApiResponse.ok(deployService.executeShell(projectId, request));
     }
 
     // ==================== 5. 一键上传+编译+部署流水线 ====================

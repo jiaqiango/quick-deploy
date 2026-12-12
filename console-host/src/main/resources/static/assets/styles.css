@@ -384,6 +384,12 @@ code, pre, .mono {
   gap: 16px;
 }
 
+.plugin-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 16px;
+}
+
 .cards-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
@@ -1227,6 +1233,56 @@ table.table tbody tr:hover {
   border-bottom: 1px solid var(--border);
 }
 
+/* File Transfer Browser */
+.file-path-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.file-crumb {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.file-crumb:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.file-crumb.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.file-entry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  word-break: break-all;
+}
+
+.file-entry-btn:hover {
+  text-decoration: underline;
+}
+
 /* Utilities */
 .muted { color: var(--text-muted); }
 .secondary { color: var(--text-secondary); }
@@ -1276,6 +1332,7 @@ table.table tbody tr:hover {
   .kpi-grid,
   .grid-2,
   .grid-3,
+  .plugin-grid,
   .form-grid,
   .form-grid-3,
   .cards-grid {

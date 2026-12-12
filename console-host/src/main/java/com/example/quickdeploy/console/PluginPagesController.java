@@ -31,7 +31,7 @@ class PluginPagesController {
         this.servletContext = servletContext;
     }
 
-    @GetMapping({"/projects.html", "/project.html", "/project-edit.html", "/databases.html", "/git-mirrors.html"})
+    @GetMapping({"/projects.html", "/project.html", "/project-edit.html", "/databases.html", "/git-mirrors.html", "/files.html"})
     ResponseEntity<String> page(HttpServletRequest request) throws IOException {
         String name = UrlPathHelper.defaultInstance.getPathWithinApplication(request).substring(1);
         for (PluginDefinition definition : PluginDefinition.values()) {

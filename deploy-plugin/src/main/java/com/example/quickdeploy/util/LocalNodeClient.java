@@ -49,6 +49,7 @@ public final class LocalNodeClient implements NodeClient {
             CompletableFuture<String> stderr = readAsync(process.getErrorStream());
 
             if (!process.waitFor(timeout, TimeUnit.SECONDS)) {
+                process.toHandle().descendants().forEach(ProcessHandle::destroyForcibly);
                 process.destroyForcibly();
                 process.waitFor(IO_DRAIN_SECONDS, TimeUnit.SECONDS);
                 throw new BusinessException(504,

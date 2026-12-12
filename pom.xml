@@ -23,6 +23,7 @@
         <module>database-plugin</module>
         <module>deploy-plugin</module>
         <module>git-mirror-plugin</module>
+        <module>files-plugin</module>
         <module>console-host</module>
     </modules>
 

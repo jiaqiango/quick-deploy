@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>文件传输 — Quick-Deploy</title>
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+  <header id="qd-topbar"></header>
+  <main class="container">
+    <div class="page-header">
+      <div class="page-title-wrap">
+        <div class="breadcrumb"><a href="index.html">控制台总览</a><span>/</span><span>文件传输</span></div>
+        <h1 class="page-title">文件上传与下载</h1>
+        <p class="page-subtitle" id="files-root-info">浏览受控根目录下的文件与子目录，支持加密上传与下载（单文件上限 500 MB）。</p>
+      </div>
+      <div class="page-actions">
+        <button type="button" class="btn" id="files-refresh">刷新</button>
+      </div>
+    </div>
+
+    <div id="files-banner" role="status" aria-live="polite"></div>
+
+    <div class="stack-lg">
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">上传文件到当前目录</h2>
+          <span class="tag-code" id="files-upload-target">/</span>
+        </div>
+        <div class="card-body stack-md">
+          <div class="dropzone" id="files-dropzone" role="button" tabindex="0" aria-label="点击或拖拽任意文件到此处">
+            <div id="files-dropzone-icon" style="color:var(--primary);"></div>
+            <div class="dropzone-title">点击或拖拽任意文件到此处</div>
+            <div class="dropzone-sub" id="files-size-hint">支持任意文件格式，通过应用层加密通道上传，单文件上限 500 MB。</div>
+            <div id="files-selected"></div>
+          </div>
+          <input type="file" id="files-input" class="hidden">
+
+          <div class="toolbar" style="margin-bottom:0;">
+            <label class="check-row">
+              <input type="checkbox" id="files-overwrite">
+              <span>覆盖同名文件</span>
+            </label>
+            <div class="toolbar-group">
+              <button type="button" class="btn btn-sm" id="files-clear-btn" disabled>清空选择</button>
+              <button type="button" class="btn btn-primary" id="files-upload-btn" disabled>上传文件</button>
+            </div>
+          </div>
+
+          <div class="progress-wrap" id="files-progress" aria-live="polite">
+            <div class="progress-bar-bg">
+              <div class="progress-bar-fill"></div>
+            </div>
+            <div class="progress-meta">
+              <span class="progress-left"></span>
+              <span class="progress-right"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <div class="toolbar-group" style="min-width:0;flex:1;">
+            <button type="button" class="btn btn-sm" id="files-up-btn" disabled>返回上级</button>
+            <nav class="file-path-bar" id="files-breadcrumb" aria-label="当前目录路径"></nav>
+          </div>
+          <div class="toolbar-group">
+            <div class="search-box">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+              </svg>
+              <input type="search" class="input" id="files-filter" placeholder="按名称筛选...">
+            </div>
+            <span class="form-hint" id="files-summary"></span>
+          </div>
+        </div>
+        <div class="card-body" style="padding:0;">
+          <div class="banner banner-warning hidden" id="files-truncated" style="margin:14px 18px 0;">
+            <span>当前目录条目数超过显示上限，仅展示部分条目。</span>
+          </div>
+          <div id="files-list">
+            <div class="empty-state"><h3>正在加载目录…</h3></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script defer src="assets/api.js"></script>
+  <script defer src="assets/ui.js"></script>
+  <script defer src="{{PLUGIN_ASSETS}}/assets/files-api.js"></script>
+  <script defer src="{{PLUGIN_ASSETS}}/assets/page-files.js"></script>
+</body>
+</html>

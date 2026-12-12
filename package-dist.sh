@@ -16,7 +16,7 @@ cp -- "$PACKAGE_ROOT/console-host/target/quick-deploy-console.jar" "$PACKAGE_DIS
 cp -- "$PACKAGE_ROOT/console-api/target/quick-deploy-api-client.jar" "$PACKAGE_DIST/"
 cp -- "$PACKAGE_ROOT/.agents/skills/quick-deploy/scripts/quick-deploy.ps1" "$PACKAGE_DIST/scripts/"
 cp -- "$PACKAGE_ROOT/remote-plugin/target/quick-deploy-remote-plugin.jar" "$PACKAGE_DIST/plugins/"
-for PACKAGE_FEATURE in deploy database git-mirror; do
+for PACKAGE_FEATURE in deploy database git-mirror files; do
   cp -- "$PACKAGE_ROOT/$PACKAGE_FEATURE-plugin/target/$PACKAGE_FEATURE-plugin-bundle.zip" \
     "$PACKAGE_DIST/bootstrap-plugins/$PACKAGE_FEATURE.zip"
 done

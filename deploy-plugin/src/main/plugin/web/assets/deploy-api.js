@@ -70,6 +70,8 @@
       }),
     listRuntimeLogFiles: (id, serverId) =>
       requestJson('GET', '/api/projects/' + encodeURIComponent(id) + '/logs/files?' + new URLSearchParams({ serverId })),
-    downloadRuntimeLogFile
+    downloadRuntimeLogFile,
+    executeShell: (id, shellReq) =>
+      requestJson('POST', '/api/projects/' + encodeURIComponent(id) + '/shell', { body: shellReq })
   });
 })(window);

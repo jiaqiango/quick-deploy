@@ -73,6 +73,7 @@
       <button type="button" class="tab-btn" data-tab="builds">构建历史与日志</button>
       <button type="button" class="tab-btn" data-tab="runtime">远程状态与启停</button>
       <button type="button" class="tab-btn" data-tab="logs">远程应用日志</button>
+      <button type="button" class="tab-btn" data-tab="shell">Shell 执行</button>
     </div>
 
     <!-- TAB 1: RELEASE & PIPELINE -->
@@ -406,6 +407,93 @@
           </table>
         </div>
       </template>
+    </section>
+
+    <!-- TAB 5: SHELL EXECUTION -->
+    <section class="tab-panel" id="tab-shell">
+      <div class="stack-lg">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Shell 命令执行 <code class="tag-code">POST /shell</code></h2>
+            <span class="muted" style="font-size:12.5px;">支持在编译机本机（手动 Maven/Gradle 编译）或目标节点执行 bash 命令</span>
+          </div>
+          <div class="card-body stack-md">
+            <div class="form-grid-3">
+              <div class="form-group">
+                <label class="form-label" for="sh-target">执行目标</label>
+                <select class="select mono" id="sh-target"></select>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="sh-workdir">工作目录（可选）</label>
+                <input type="text" class="input mono" id="sh-workdir" placeholder="留空默认项目源码目录">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="sh-timeout">超时时间</label>
+                <select class="select" id="sh-timeout">
+                  <option value="30">30 秒</option>
+                  <option value="60">60 秒</option>
+                  <option value="120" selected>120 秒</option>
+                  <option value="300">300 秒</option>
+                  <option value="600">600 秒</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="toolbar-group">
+              <span class="form-hint" style="margin-right:4px;">常用模板:</span>
+              <button type="button" class="btn btn-xs" data-sh-tpl="ls">查看目录</button>
+              <button type="button" class="btn btn-xs" data-sh-tpl="env">Java / Maven 版本</button>
+              <button type="button" class="btn btn-xs" data-sh-tpl="ps">查看 Java 进程</button>
+              <button type="button" class="btn btn-xs" data-sh-tpl="mvn">手动 Maven 编译</button>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="sh-command">Shell 命令（支持多行脚本）</label>
+              <textarea class="textarea mono" id="sh-command" rows="6" spellcheck="false"
+                        placeholder="输入要执行的 bash 命令，例如：mvn clean package -DskipTests&#10;按 Ctrl / ⌘ + Enter 立即执行"></textarea>
+            </div>
+
+            <div class="toolbar" style="margin-bottom:0;">
+              <div class="toolbar-group">
+                <select class="select mono" id="sh-history" style="width:auto;min-width:220px;max-width:420px;" aria-label="最近执行命令">
+                  <option value="">-- 最近执行的命令 --</option>
+                </select>
+              </div>
+              <div class="toolbar-group">
+                <button type="button" class="btn" id="btn-sh-clear">清空输出</button>
+                <button type="button" class="btn btn-primary" id="btn-sh-run">执行命令</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">执行输出</h2>
+            <div class="toolbar-group" id="sh-meta">
+              <span class="muted" style="font-size:12px;">尚未执行命令</span>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="terminal">
+              <div class="terminal-toolbar">
+                <div class="toolbar-group">
+                  <label class="check-row" style="color:#cbd5e1;font-size:12px;">
+                    <input type="checkbox" id="sh-wrap"> 自动换行
+                  </label>
+                </div>
+                <div class="toolbar-group">
+                  <button type="button" class="btn btn-xs" id="btn-sh-copy">复制输出</button>
+                  <button type="button" class="btn btn-xs" id="btn-sh-download">下载 .log</button>
+                </div>
+              </div>
+              <div class="terminal-body" id="sh-body">
+                <div class="muted">输入命令后点击“执行命令”或按 Ctrl / ⌘ + Enter，实时查看标准输出与错误输出。</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
     </section>
   </main>
 

@@ -11,9 +11,11 @@ import com.example.quickdeploy.model.ProjectConfig;
 import com.example.quickdeploy.model.RemoteServerConfig;
 import com.example.quickdeploy.model.RuntimeLogFile;
 import com.example.quickdeploy.model.RuntimeStatusInfo;
+import com.example.quickdeploy.model.ShellExecResult;
 import com.example.quickdeploy.model.DeploymentMode;
 import com.example.quickdeploy.model.DeploymentRecord;
 import com.example.quickdeploy.model.dto.DeployRequest;
+import com.example.quickdeploy.model.dto.ShellExecRequest;
 import com.example.quickdeploy.repository.WorkspaceRepository;
 import com.example.quickdeploy.util.CommandUtils;
 import com.example.quickdeploy.util.LocalNodeClient;
@@ -49,6 +51,11 @@ import java.util.function.Supplier;
 public class DeployService {
 
     private static final Logger log = LoggerFactory.getLogger(DeployService.class);
+    private static final int MAX_SHELL_COMMAND_LENGTH = 65_536;
+    private static final int MIN_SHELL_TIMEOUT_SECONDS = 5;
+    private static final int MAX_SHELL_TIMEOUT_SECONDS = 600;
+    private static final int MAX_SHELL_OUTPUT_CHARS = 512 * 1024;
+    private static final String TRUNCATED_PREFIX = "... [output truncated, showing last 512 KB] ...\n";
 
     private final WorkspaceRepository workspaceRepository;
     private final DeployProperties properties;
@@ -959,6 +966,146 @@ public class DeployService {
         DeploymentRecord result = remotePlugin.refreshDeployment(project, record);
         if (result.terminal) getStatus(projectId);
         return result;
+    }
+
+    /**
+     * 在编译机本机或指定项目节点上执行自定义 Shell 命令（用于手动编译、环境排查等）
+     */
+    public ShellExecResult executeShell(String projectId, ShellExecRequest request) {
+        ProjectConfig project = workspaceRepository.getProjectOrThrow(projectId);
+        if (request == null || !StringUtils.hasText(request.getCommand())) {
+            throw new BusinessException(400, "Shell command cannot be blank");
+        }
+        String command = request.getCommand();
+        if (command.length() > MAX_SHELL_COMMAND_LENGTH) {
+            throw new BusinessException(400, "Shell command exceeds max length of " + MAX_SHELL_COMMAND_LENGTH + " characters");
+        }
+        if (command.indexOf('\0') >= 0) {
+            throw new BusinessException(400, "Shell command contains invalid NUL character");
+        }
+
+        String rawWorkingDir = request.getWorkingDir();
+        boolean hasExplicitWorkingDir = StringUtils.hasText(rawWorkingDir);
+        String explicitWorkingDir = hasExplicitWorkingDir ? rawWorkingDir.trim() : null;
+        if (explicitWorkingDir != null && (explicitWorkingDir.indexOf('\0') >= 0
+                || explicitWorkingDir.indexOf('\r') >= 0 || explicitWorkingDir.indexOf('\n') >= 0)) {
+            throw new BusinessException(400, "Working directory contains invalid characters");
+        }
+
+        long timeoutSeconds;
+        if (request.getTimeoutSeconds() != null) {
+            int requested = request.getTimeoutSeconds();
+            if (requested < MIN_SHELL_TIMEOUT_SECONDS || requested > MAX_SHELL_TIMEOUT_SECONDS) {
+                throw new BusinessException(400, "timeoutSeconds must be between "
+                        + MIN_SHELL_TIMEOUT_SECONDS + " and " + MAX_SHELL_TIMEOUT_SECONDS);
+            }
+            timeoutSeconds = requested;
+        } else {
+            timeoutSeconds = Math.max(MIN_SHELL_TIMEOUT_SECONDS,
+                    Math.min(MAX_SHELL_TIMEOUT_SECONDS, properties.getSshCommandTimeoutSeconds()));
+        }
+
+        String rawTargetType = request.getTargetType() == null ? "" : request.getTargetType().trim();
+        String rawServerId = request.getServerId() == null ? "" : request.getServerId().trim();
+        String targetType = rawTargetType.isEmpty()
+                ? (rawServerId.isEmpty() ? "BUILD_HOST" : "NODE")
+                : rawTargetType.toUpperCase(java.util.Locale.ROOT);
+        if (!"BUILD_HOST".equals(targetType) && !"NODE".equals(targetType)) {
+            throw new BusinessException(400, "Unsupported targetType: " + request.getTargetType() + " (expected BUILD_HOST or NODE)");
+        }
+
+        long startNanos = System.nanoTime();
+        String resolvedServerId = null;
+        String targetDescription;
+        String effectiveWorkingDir;
+        SshExecResult execRes;
+
+        if ("BUILD_HOST".equals(targetType)) {
+            effectiveWorkingDir = explicitWorkingDir != null
+                    ? explicitWorkingDir
+                    : resolveBuildHostDefaultDir(projectId);
+            String script = buildShellScript(effectiveWorkingDir, true, command);
+            try (NodeClient node = new LocalNodeClient()) {
+                targetDescription = "build-host (local)";
+                log.info("Executing shell on [{}] for project [{}], workdir=[{}]",
+                        targetDescription, projectId, effectiveWorkingDir);
+                execRes = node.exec(wrapBashLogin(script), timeoutSeconds);
+            }
+        } else {
+            List<RemoteServerConfig> matched = selectTargetServers(project, rawServerId);
+            if (rawServerId.isEmpty() && matched.size() > 1) {
+                throw new BusinessException(400, "Project has multiple nodes; please specify serverId");
+            }
+            RemoteServerConfig server = matched.get(0);
+            resolvedServerId = server.getServerId();
+            effectiveWorkingDir = explicitWorkingDir != null
+                    ? explicitWorkingDir
+                    : SshRemoteClient.normalizeRemotePath(server.getRemoteDeployDir());
+            String script = buildShellScript(effectiveWorkingDir, explicitWorkingDir != null, command);
+            try (NodeClient node = openNode(server)) {
+                targetDescription = server.getServerId() + " (" + node.describe() + ")";
+                log.info("Executing shell on [{}] for project [{}], workdir=[{}]",
+                        targetDescription, projectId, effectiveWorkingDir);
+                execRes = node.exec(wrapBashLogin(script), timeoutSeconds);
+            }
+        }
+
+        long durationMillis = Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
+        TruncatedOutput stdout = truncateTail(execRes.stdout());
+        TruncatedOutput stderr = truncateTail(execRes.stderr());
+        return new ShellExecResult(
+                projectId,
+                targetType,
+                resolvedServerId,
+                targetDescription,
+                effectiveWorkingDir,
+                execRes.exitCode(),
+                stdout.text(),
+                stderr.text(),
+                stdout.truncated() || stderr.truncated(),
+                durationMillis,
+                LocalDateTime.now()
+        );
+    }
+
+    private String resolveBuildHostDefaultDir(String projectId) {
+        Path srcDir = workspaceRepository.getSourceDir(projectId);
+        if (Files.isDirectory(srcDir)) {
+            return srcDir.toAbsolutePath().normalize().toString();
+        }
+        Path projectDir = workspaceRepository.getProjectDir(projectId);
+        if (Files.isDirectory(projectDir)) {
+            return projectDir.toAbsolutePath().normalize().toString();
+        }
+        Path root = projectDir.getParent();
+        try {
+            Files.createDirectories(root);
+        } catch (IOException e) {
+            throw new BusinessException(500, "Failed to access workspace root: " + e.getMessage(), e);
+        }
+        return root.toAbsolutePath().normalize().toString();
+    }
+
+    private static String buildShellScript(String workingDir, boolean strictWorkingDir, String command) {
+        String escapedDir = escapeSingleQuoted(workingDir);
+        String cdLine = strictWorkingDir
+                ? "cd '" + escapedDir + "' || exit 1"
+                : "if [ -d '" + escapedDir + "' ]; then cd '" + escapedDir + "'; fi";
+        return "source /etc/profile >/dev/null 2>&1 || true\n"
+                + "source ~/.bash_profile >/dev/null 2>&1 || true\n"
+                + cdLine + "\n"
+                + command;
+    }
+
+    private record TruncatedOutput(String text, boolean truncated) {}
+
+    private static TruncatedOutput truncateTail(String raw) {
+        String text = raw == null ? "" : raw;
+        if (text.length() <= MAX_SHELL_OUTPUT_CHARS) {
+            return new TruncatedOutput(text, false);
+        }
+        String tail = text.substring(text.length() - MAX_SHELL_OUTPUT_CHARS);
+        return new TruncatedOutput(TRUNCATED_PREFIX + tail, true);
     }
 
     private String wrapBashLogin(String script) {

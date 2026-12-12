@@ -1,0 +1,7 @@
+{
+  "id": "files",
+  "version": "${plugin.version}",
+  "apiVersion": 1,
+  "apiPrefix": "/api/files",
+  "entryPage": "files.html"
+}

@@ -49,3 +49,9 @@ quick-deploy:
   git-inbox-scan-enabled: true
   # 收包目录自动扫描间隔（毫秒）
   git-inbox-scan-interval-ms: 10000
+  # 文件上传与下载插件的受控根目录（留空默认 {workspace-root}/.file-transfer/files）
+  file-transfer-root: ""
+  # 单次文件上传/下载允许的最大字节数（默认且上限 500MB，与加密通道一致）
+  file-transfer-max-bytes: 524288000
+  # 单次目录列举返回的最大条目数
+  file-transfer-max-entries: 5000
